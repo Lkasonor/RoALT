@@ -145,6 +145,7 @@ mod tests {
 #[cfg(windows)]
 pub use win::place;
 
+#[cfg(not(windows))]
 #[allow(dead_code)]
 mod linux {
     use crate::instances::process::WindowHandle as HWND;

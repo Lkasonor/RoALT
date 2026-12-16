@@ -82,8 +82,11 @@ pub fn find() -> Result<ClientExe> {
 
 #[cfg(not(windows))]
 fn flatpak_sober_installed() -> bool {
-    Command::new("flatpak")
-        .args(["info", "org.vinegarhq.Sober"])
+    let mut cmd = Command::new("flatpak");
+    if let Some(dir) = flatpak_user_dir() {
+        cmd.env("FLATPAK_USER_DIR", dir);
+    }
+    cmd.args(["info", "org.vinegarhq.Sober"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -342,66 +345,96 @@ pub fn start(_account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[S
 
 #[cfg(not(windows))]
 pub fn start(account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u64)> {
-    let profile = sober_profile_dir(account_id)?;
+    let profile = ensure_sober_profile(account_id)?;
     let sdl_driver = sober_sdl_video_driver();
     let mut cmd = Command::new(&exe.path);
+    // Flatpak derives ~/.var/app/<id> from the outer HOME (not --env=HOME=...), so isolate via outer HOME
+    // while keeping FLATPAK_USER_DIR pointed at the user's real Flatpak installation.
+    cmd.env("HOME", &profile)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_CACHE_HOME");
+    if let Some(flatpak_user) = flatpak_user_dir() {
+        cmd.env("FLATPAK_USER_DIR", flatpak_user);
+    }
+    if std::env::var_os("XAUTHORITY").is_none()
+        && let Some(xauth) = real_home().map(|h| h.join(".Xauthority")).filter(|p| p.is_file())
+    {
+        cmd.env("XAUTHORITY", xauth);
+    }
     if is_flatpak(&exe.path) {
-        let data = profile.join("data");
-        let config = profile.join("config");
-        let cache = profile.join("cache");
-        cmd.arg("run")
-            .arg(format!("--filesystem={}:create", profile.display()))
-            .arg(format!("--env=HOME={}", profile.display()))
-            .arg(format!("--env=XDG_DATA_HOME={}", data.display()))
-            .arg(format!("--env=XDG_CONFIG_HOME={}", config.display()))
-            .arg(format!("--env=XDG_CACHE_HOME={}", cache.display()));
-        if let Some(driver) = &sdl_driver {
-            cmd.arg(format!("--env=SDL_VIDEODRIVER={driver}"));
+        cmd.arg("run");
+        match sdl_driver.as_deref() {
+            Some(d) if d.eq_ignore_ascii_case("x11") => {
+                // Sober's manifest uses `fallback-x11`, which omits X11 under Wayland unless forced.
+                cmd.arg("--socket=x11")
+                    .arg("--nosocket=wayland")
+                    .arg("--env=SDL_VIDEODRIVER=x11");
+            }
+            Some(d) => {
+                if d.eq_ignore_ascii_case("wayland") {
+                    cmd.arg("--socket=wayland");
+                }
+                cmd.arg(format!("--env=SDL_VIDEODRIVER={d}"));
+            }
+            None => {
+                cmd.env_remove("SDL_VIDEODRIVER")
+                    .arg("--unset-env=SDL_VIDEODRIVER");
+            }
         }
         cmd.arg("org.vinegarhq.Sober");
     } else {
-        cmd.env("HOME", &profile)
-            .env("XDG_DATA_HOME", profile.join("data"))
-            .env("XDG_CONFIG_HOME", profile.join("config"))
-            .env("XDG_CACHE_HOME", profile.join("cache"));
+        let app_root = sober_app_root(&profile);
+        cmd.env("XDG_DATA_HOME", app_root.join("data"))
+            .env("XDG_CONFIG_HOME", app_root.join("config"))
+            .env("XDG_CACHE_HOME", app_root.join("cache"));
         if let Some(driver) = &sdl_driver {
             cmd.env("SDL_VIDEODRIVER", driver);
+        } else {
+            cmd.env_remove("SDL_VIDEODRIVER");
         }
     }
     cmd.arg(uri.expose());
     for a in extra {
         cmd.arg(a);
     }
-    let child = cmd
+    let mut child = cmd
         .current_dir(&profile)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| AppError::Internal(tr!("Could not start Roblox: {why}", why = e)))?;
-    let started = crate::instances::process::start_time(child.id()).unwrap_or_else(|| {
-        log::warn!("Roblox client pid {} start time unreadable; tracking it without one", child.id());
+    let pid = child.id();
+    let started = crate::instances::process::start_time(pid).unwrap_or_else(|| {
+        log::warn!("Roblox client pid {pid} start time unreadable; tracking it without one");
         crate::instances::process::UNREAD_START
     });
+    if let Err(e) = std::thread::Builder::new().name(format!("sober-reap-{pid}")).spawn(move || {
+        let _ = child.wait();
+    }) {
+        log::debug!("couldn't spawn reaper thread for pid {pid}: {e}");
+    }
     log::info!("started Sober for this launch in {}", profile.display());
-    Ok((child.id(), started))
+    Ok((pid, started))
 }
 
-// Default Sober to XWayland (`x11`) so RoALT's window tiling and Anti-AFK work on Wayland sessions.
-// Set `ROALT_SDL_VIDEODRIVER=wayland` (or `default` / empty) to opt out.
+// Default to Sober's native video driver (Wayland on Wayland sessions).
+// Set `ROALT_SDL_VIDEODRIVER=x11` to force XWayland (`--socket=x11 --nosocket=wayland`).
+#[cfg(not(windows))]
+fn parse_sdl_video_driver(val: Option<&str>) -> Option<String> {
+    let trimmed = val?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 #[cfg(not(windows))]
 fn sober_sdl_video_driver() -> Option<String> {
-    match std::env::var("ROALT_SDL_VIDEODRIVER") {
-        Ok(v) => {
-            let trimmed = v.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            }
-        }
-        Err(_) => Some("x11".to_owned()),
-    }
+    let val = std::env::var("ROALT_SDL_VIDEODRIVER").ok();
+    parse_sdl_video_driver(val.as_deref())
 }
 
 #[cfg(not(windows))]
@@ -410,21 +443,74 @@ fn is_flatpak(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn sober_profile_dir(account_id: Option<i64>) -> Result<PathBuf> {
+fn real_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+#[cfg(not(windows))]
+fn flatpak_user_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("FLATPAK_USER_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        let d = PathBuf::from(xdg).join("flatpak");
+        if d.is_dir() {
+            return Some(d);
+        }
+    }
+    real_home().map(|h| h.join(".local/share/flatpak")).filter(|d| d.is_dir())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn sober_app_root(profile_home: &Path) -> PathBuf {
+    profile_home.join(".var").join("app").join("org.vinegarhq.Sober")
+}
+
+#[cfg(not(windows))]
+pub(crate) fn sober_profile_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut bases = Vec::new();
+    if let Some(d) = std::env::var_os("ROALT_DATA_DIR").filter(|v| !v.is_empty()) {
+        bases.push(PathBuf::from(d));
+    }
+    let default = crate::default_dir();
+    if !bases.contains(&default) {
+        bases.push(default);
+    }
+    for base in bases {
+        let Ok(entries) = std::fs::read_dir(base.join("sober-profiles")) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub(crate) fn ensure_sober_profile(account_id: Option<i64>) -> Result<PathBuf> {
     let key = std::env::var("ROALT_SOBER_PROFILE")
         .ok()
         .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
         .unwrap_or_else(|| profile_key(account_id));
     let data = std::env::var_os("ROALT_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(crate::default_dir);
     let profile = data.join("sober-profiles").join(key);
-    for dir in [profile.clone(), profile.join("data"), profile.join("config"), profile.join("cache")] {
+    let app_root = sober_app_root(&profile);
+    for dir in [
+        profile.clone(),
+        app_root.join("config/sober"),
+        app_root.join("data/sober/appData/logs"),
+        app_root.join("cache"),
+    ] {
         std::fs::create_dir_all(&dir).map_err(|e| {
             AppError::Internal(tr!("Couldn't create Sober's profile folder {folder}: {why}", folder = dir.display(), why = e))
         })?;
     }
     let profile = std::fs::canonicalize(&profile).unwrap_or(profile);
     crate::restrict_to_user(&profile);
-    seed_sober_config(&profile);
+    seed_sober_profile(&profile);
     Ok(profile)
 }
 
@@ -433,22 +519,78 @@ fn profile_key(account_id: Option<i64>) -> String {
     account_id.map_or_else(|| "link-default".to_owned(), |id| format!("user-{id}"))
 }
 
-// Every launch has its own profile; carry the user's Sober config (including this launch's FFlags) into it.
+// Carry Sober's config, runtime assets (APKs/overlay), and initial settings into an isolated profile.
 #[cfg(not(windows))]
-fn seed_sober_config(profile: &Path) {
-    let Some(source) = super::client_settings::sober_config() else { return };
-    let dest = profile.join("config").join("sober").join("config.json");
-    if dest.is_file() || source == dest {
+fn seed_sober_profile(profile: &Path) {
+    let app_root = sober_app_root(profile);
+    if let Some(source) = super::client_settings::sober_config() {
+        let dest = app_root.join("config/sober/config.json");
+        if !dest.is_file() && source.is_file() && source != dest {
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::copy(&source, &dest) {
+                log::debug!("couldn't copy Sober's config into {}: {e}", dest.display());
+            }
+        }
+    }
+    let Some(host_data) = real_home().map(|h| h.join(".var/app/org.vinegarhq.Sober/data/sober")) else {
+        return;
+    };
+    let profile_data = app_root.join("data/sober");
+    if !host_data.is_dir() || host_data == profile_data {
         return;
     }
-    if let Some(parent) = dest.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        log::warn!("couldn't create Sober's profile config folder {}: {e}", parent.display());
-        return;
+    for sub in ["packages", "assets", "exe", "asset_overlay"] {
+        let src = host_data.join(sub);
+        if src.is_dir() {
+            link_or_copy_tree(&src, &profile_data.join(sub));
+        }
     }
-    if let Err(e) = std::fs::copy(&source, &dest) {
-        log::debug!("couldn't copy Sober's config into {}: {e}", dest.display());
+    for rel in ["state", "appData/GlobalBasicSettings_13.xml"] {
+        let src = host_data.join(rel);
+        let dst = profile_data.join(rel);
+        if src.is_file() && !dst.exists() {
+            if let Some(parent) = dst.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::copy(&src, &dst) {
+                log::debug!("couldn't copy {} into {}: {e}", src.display(), dst.display());
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn link_or_copy_tree(src_root: &Path, dst_root: &Path) {
+    let mut stack = vec![(src_root.to_path_buf(), dst_root.to_path_buf())];
+    while let Some((src_dir, dst_dir)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&src_dir) else { continue };
+        if let Err(e) = std::fs::create_dir_all(&dst_dir) {
+            log::debug!("couldn't create {}: {e}", dst_dir.display());
+            continue;
+        }
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let src = entry.path();
+            let dst = dst_dir.join(entry.file_name());
+            if ft.is_dir() {
+                stack.push((src, dst));
+            } else if ft.is_file() && !dst.exists() {
+                if std::fs::hard_link(&src, &dst).is_err()
+                    && let Err(e) = std::fs::copy(&src, &dst)
+                {
+                    log::debug!("couldn't copy {} into {}: {e}", src.display(), dst.display());
+                }
+            } else if ft.is_symlink() && !dst.exists()
+                && let Ok(target) = std::fs::read_link(&src)
+            {
+                #[cfg(unix)]
+                if let Err(e) = std::os::unix::fs::symlink(target, &dst) {
+                    log::debug!("couldn't symlink {}: {e}", dst.display());
+                }
+            }
+        }
     }
 }
 
@@ -682,6 +824,12 @@ mod tests {
     fn profile_keys_use_the_account_id() {
         assert_eq!(profile_key(Some(123456789)), "user-123456789");
         assert_eq!(profile_key(None), "link-default");
+        assert_eq!(sober_app_root(Path::new("/tmp/p")), PathBuf::from("/tmp/p/.var/app/org.vinegarhq.Sober"));
+        assert_eq!(parse_sdl_video_driver(None), None);
+        assert_eq!(parse_sdl_video_driver(Some("")), None);
+        assert_eq!(parse_sdl_video_driver(Some("default")), None);
+        assert_eq!(parse_sdl_video_driver(Some("x11")).as_deref(), Some("x11"));
+        assert_eq!(parse_sdl_video_driver(Some("wayland")).as_deref(), Some("wayland"));
     }
 
     #[cfg(windows)]
@@ -715,6 +863,6 @@ mod tests {
         assert!(written.trim().eq_ignore_ascii_case(&system.join("System32").to_string_lossy()), "{written}");
 
         let missing = ClientExe { path: system.join(r"System32\roalt-no-such.exe"), bootstrapper: false };
-        assert!(matches!(start(&missing, &arg, &[]), Err(AppError::Internal(_))));
+        assert!(matches!(start(None, &missing, &arg, &[]), Err(AppError::Internal(_))));
     }
 }

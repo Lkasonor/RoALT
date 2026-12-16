@@ -72,11 +72,14 @@ fn linux_log_dirs() -> Vec<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
         push_unique(&mut dirs, home.join(".var/app/org.vinegarhq.Sober/data/sober/appData/logs"));
+        push_unique(&mut dirs, home.join(".var/app/org.vinegarhq.Sober/data/sober/sober_logs"));
     }
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         let xdg = PathBuf::from(xdg);
         push_unique(&mut dirs, xdg.join("sober/appData/logs"));
         push_unique(&mut dirs, xdg.join("Sober/appData/logs"));
+        push_unique(&mut dirs, xdg.join("sober/sober_logs"));
+        push_unique(&mut dirs, xdg.join("Sober/sober_logs"));
     }
     let mut roots = Vec::new();
     if let Some(d) = std::env::var_os("ROALT_DATA_DIR") {
@@ -91,8 +94,18 @@ fn linux_log_dirs() -> Vec<PathBuf> {
     for root in roots {
         let profiles = root.join("sober-profiles");
         let Ok(entries) = std::fs::read_dir(&profiles) else { continue };
-        let mut logs: Vec<PathBuf> =
-            entries.flatten().map(|e| e.path().join("logs")).filter(|p| p.is_dir()).collect();
+        let mut logs: Vec<PathBuf> = entries
+            .flatten()
+            .flat_map(|e| {
+                let p = e.path();
+                [
+                    p.join(".var/app/org.vinegarhq.Sober/data/sober/appData/logs"),
+                    p.join(".var/app/org.vinegarhq.Sober/data/sober/sober_logs"),
+                    p.join("logs"),
+                ]
+            })
+            .filter(|p| p.is_dir())
+            .collect();
         logs.sort();
         for dir in logs {
             push_unique(&mut dirs, dir);

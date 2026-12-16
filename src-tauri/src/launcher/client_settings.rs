@@ -63,6 +63,17 @@ pub(crate) fn sober_config() -> Option<PathBuf> {
     Some(flatpak)
 }
 
+#[cfg(not(windows))]
+pub(crate) fn sober_config_for(account_id: Option<i64>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("ROALT_SOBER_CONFIG").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    if let Ok(profile) = super::client::ensure_sober_profile(account_id) {
+        return Some(super::client::sober_app_root(&profile).join("config/sober/config.json"));
+    }
+    sober_config()
+}
+
 fn file() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -70,9 +81,12 @@ fn file() -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        // Sober runs Roblox in a Wine prefix inside its Flatpak data directory.
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)?;
         let base = home.join(".var/app/org.vinegarhq.Sober/data/sober");
+        let app_xml = base.join("appData/GlobalBasicSettings_13.xml");
+        if app_xml.is_file() {
+            return Some(app_xml);
+        }
         let users_dirs = [base.join("prefix/drive_c/users"), base.join("wineprefix/drive_c/users"), base.join("drive_c/users")];
         for users in users_dirs {
             let Ok(entries) = std::fs::read_dir(&users) else { continue };
@@ -83,8 +97,37 @@ fn file() -> Option<PathBuf> {
                 }
             }
         }
-        None
+        base.is_dir().then_some(app_xml)
     }
+}
+
+fn file_for(account_id: Option<i64>) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let _ = account_id;
+        file()
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(profile) = super::client::ensure_sober_profile(account_id) {
+            return Some(super::client::sober_app_root(&profile).join("data/sober/appData/GlobalBasicSettings_13.xml"));
+        }
+        file()
+    }
+}
+
+fn all_files() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = file().into_iter().collect();
+    #[cfg(not(windows))]
+    {
+        for profile in super::client::sober_profile_roots() {
+            let xml = super::client::sober_app_root(&profile).join("data/sober/appData/GlobalBasicSettings_13.xml");
+            if !files.contains(&xml) {
+                files.push(xml);
+            }
+        }
+    }
+    files
 }
 
 fn get(text: &str, (tag, name): (&str, &str)) -> Option<i64> {
@@ -284,8 +327,8 @@ impl Undo {
     }
 }
 
-pub fn apply(db: &Db, fps: u32, low: bool) -> Option<Undo> {
-    let Some(file) = file() else {
+pub fn apply(db: &Db, account_id: Option<i64>, fps: u32, low: bool) -> Option<Undo> {
+    let Some(file) = file_for(account_id) else {
         #[cfg(windows)]
         log::warn!("FPS cap and graphics skipped: LOCALAPPDATA isn't set");
         #[cfg(not(windows))]
@@ -327,6 +370,9 @@ fn apply_at(db: &Db, file: PathBuf, fps: u32, low: bool) -> Option<Undo> {
         let undo = Undo { file: file.clone(), want, kept, fps, low };
         if want == now {
             return Some(undo);
+        }
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
         match replace(&file, &write(&text, want), seen) {
             Ok(()) => {
@@ -410,7 +456,7 @@ pub async fn wait_until_read(browser_tracker_id: i64, since: SystemTime, client:
 }
 
 pub fn restore(db: &Db) {
-    if let Some(file) = file() {
+    for file in all_files() {
         restore_at(db, &file);
     }
 }
@@ -479,17 +525,18 @@ fn settle(db: &Db, file: &Path) -> bool {
 
 pub fn spawn(app: AppHandle) {
     let watching = std::thread::Builder::new().name("client-settings".into()).spawn(move || {
-        let mut seen = None;
+        let mut seen = std::collections::HashMap::new();
         loop {
             std::thread::sleep(WATCH);
             let Ok(_idle) = LOCK.try_lock() else { continue };
-            let Some(file) = file() else { continue };
-            let Ok(modified) = std::fs::metadata(&file).and_then(|m| m.modified()) else { continue };
-            if seen == Some(modified) {
-                continue;
-            }
-            if settle(&app.state::<App>().db, &file) {
-                seen = Some(modified);
+            for file in all_files() {
+                let Ok(modified) = std::fs::metadata(&file).and_then(|m| m.modified()) else { continue };
+                if seen.get(&file) == Some(&modified) {
+                    continue;
+                }
+                if settle(&app.state::<App>().db, &file) {
+                    seen.insert(file, modified);
+                }
             }
         }
     });

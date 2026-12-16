@@ -123,27 +123,34 @@ directory at the same time, or Sober will refuse or corrupt the shared profile.
 - **Tray icon:** GNOME/Wayland requires the AppIndicator extension (above). Without it the app
   still runs, but the tray icon and its menu are hidden; use the main window instead.
 - **Sober windows and tiling:** Wayland compositors do not let apps place windows arbitrarily.
-  By default, RoALT automatically launches Sober with `--env=SDL_VIDEODRIVER=x11` (XWayland) so
-  multi-screen tiling, resizing, and Anti-AFK (`wmctrl` / `xdotool`) work out of the box without
-  manual setup. To force native Wayland instead, start RoALT with `ROALT_SDL_VIDEODRIVER=wayland`
-  (or `ROALT_SDL_VIDEODRIVER=default`).
+  By default, RoALT lets Sober use its native video backend (Wayland on Wayland sessions,
+  clearing any inherited `SDL_VIDEODRIVER` via `--unset-env=SDL_VIDEODRIVER`). Each account is
+  isolated by running Flatpak with a per-account outer `HOME` under
+  `~/.local/share/RoALT/sober-profiles/user-<id>` while keeping `FLATPAK_USER_DIR` pointed at the
+  user's Flatpak installation.
 
-  If you also launch Sober manually outside RoALT, you can persist the same setting for Flatpak:
+  To opt into XWayland so `wmctrl` / `xdotool` tiling and Anti-AFK see Sober windows, start RoALT
+  with `ROALT_SDL_VIDEODRIVER=x11`. RoALT then passes `--socket=x11 --nosocket=wayland` alongside
+  `--env=SDL_VIDEODRIVER=x11` to `flatpak run`.
+
+  Do **not** set `SDL_VIDEODRIVER=x11` via `flatpak override --user` alone: Sober's Flatpak manifest
+  uses `fallback-x11`, which omits the X11 socket under Wayland and will crash `SDL_INIT_VIDEO`
+  unless `--socket=x11 --nosocket=wayland` is also set. If you previously added that override,
+  remove it:
 
   ```bash
-  flatpak override --user --env=SDL_VIDEODRIVER=x11 org.vinegarhq.Sober
-  # Undo later with:
   flatpak override --user --unset-env=SDL_VIDEODRIVER org.vinegarhq.Sober
   ```
 
-  `wmctrl` and `xdotool` only see windows on X11/XWayland, so pair them with XWayland tiling.
+  `wmctrl` and `xdotool` only see windows on X11/XWayland, so pair them with `ROALT_SDL_VIDEODRIVER=x11`
+  (or an X11 session).
 - **GNOME tiling:** Super+Left/Right/Up/Down and the Overview's tiling work without extra tools.
   For custom grids, install the GNOME "Tiling Assistant" extension. Fullscreen/edge-tile layouts
   for many Roblox clients are easier on XWayland (or with RoALT's tiling controls when running on
   XWayland).
 - **Anti-AFK:** synthetic keyboard/mouse input is restricted on native Wayland. If RoALT's
-  anti-AFK has no effect, either run the session on XWayland (`GDK_BACKEND=x11` and
-  `SDL_VIDEODRIVER=x11`) with `xdotool`, or use `ydotool` on native Wayland.
+  anti-AFK has no effect, either run RoALT with `GDK_BACKEND=x11 ROALT_SDL_VIDEODRIVER=x11` so
+  `xdotool` can reach XWayland windows, or use `ydotool` on native Wayland.
 - **Remote Dashboard:** when Wayland blocks local window management or input, RoALT's Remote
   Dashboard can preview and control instances from a phone/browser. See
   [REMOTE_DASHBOARD.md](REMOTE_DASHBOARD.md). Pairing and relay behavior are the same on Linux;

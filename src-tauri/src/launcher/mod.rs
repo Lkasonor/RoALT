@@ -162,7 +162,7 @@ pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Op
     );
     let (fps, fps_source) = picked_fps(fps, fps_source, pick.fps_cap);
     let full_quality = account.full_quality;
-    let undo = client_settings::apply(&s.db, fps, settings.low_graphics && !full_quality);
+    let undo = client_settings::apply(&s.db, Some(account_id), fps, settings.low_graphics && !full_quality);
     let (fps_in_force, fps_source) =
         if fps > 0 && undo.is_some() { (Some(u16::try_from(fps).unwrap_or(u16::MAX)), fps_source) } else { (None, FpsSource::Roblox) };
     let lighter = (settings.lighter_rendering && !full_quality).then_some(&settings.render_flags);
@@ -177,7 +177,7 @@ pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Op
             log::info!("FFlags skipped for account {account_id}: a bootstrapper manages Roblox's flags");
             None
         }
-        (false, false) => flags::apply(&exe.path, &set),
+        (false, false) => flags::apply_for(Some(account_id), &exe.path, &set),
     };
     let waiting = undo.is_some() || flags.is_some();
     let put_back = move |undo: Option<client_settings::Undo>| {

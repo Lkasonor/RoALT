@@ -192,7 +192,16 @@ pub fn restore() {
         if let Some(file) = super::client_settings::sober_config() {
             let _ = put_back_at(&file);
         }
+        for profile in super::client::sober_profile_roots() {
+            let file = super::client::sober_app_root(&profile).join("config/sober/config.json");
+            let _ = put_back_at(&file);
+        }
     }
+}
+
+#[cfg(windows)]
+pub fn apply_for(_account_id: Option<i64>, exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
+    apply(exe, set)
 }
 
 #[cfg(windows)]
@@ -235,8 +244,8 @@ pub fn apply(exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
 }
 
 #[cfg(not(windows))]
-pub fn apply(_exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
-    let Some(file) = super::client_settings::sober_config() else {
+pub fn apply_for(account_id: Option<i64>, _exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
+    let Some(file) = super::client_settings::sober_config_for(account_id) else {
         log::warn!("FFlags skipped: Sober's config.json wasn't found");
         return None;
     };
