@@ -314,7 +314,7 @@ fn unquote(s: String) -> PathBuf {
 
 // Roblox's anti-cheat has flagged long-held process handles.
 #[cfg(windows)]
-pub fn start(exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u64)> {
+pub fn start(_account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u64)> {
     let dir = exe.path.parent().ok_or_else(|| AppError::Internal(tr!("Roblox's folder is unknown.")))?;
     let mut cmd = Command::new(&exe.path);
     if exe.bootstrapper {
@@ -341,8 +341,8 @@ pub fn start(exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u6
 }
 
 #[cfg(not(windows))]
-pub fn start(exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u64)> {
-    let profile = sober_profile_dir(uri.expose())?;
+pub fn start(account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u64)> {
+    let profile = sober_profile_dir(account_id)?;
     let mut cmd = Command::new(&exe.path);
     if is_flatpak(&exe.path) {
         let data = profile.join("data");
@@ -386,11 +386,11 @@ fn is_flatpak(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn sober_profile_dir(uri: &str) -> Result<PathBuf> {
+fn sober_profile_dir(account_id: Option<i64>) -> Result<PathBuf> {
     let key = std::env::var("ROALT_SOBER_PROFILE")
         .ok()
         .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        .unwrap_or_else(|| profile_key(uri));
+        .unwrap_or_else(|| profile_key(account_id));
     let data = std::env::var_os("ROALT_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(crate::default_dir);
     let profile = data.join("sober-profiles").join(key);
     for dir in [profile.clone(), profile.join("data"), profile.join("config"), profile.join("cache")] {
@@ -405,12 +405,8 @@ fn sober_profile_dir(uri: &str) -> Result<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn profile_key(uri: &str) -> String {
-    let tracker = uri.split('+').find_map(|part| part.strip_prefix("browsertrackerid:"));
-    if let Some(id) = tracker.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) {
-        return format!("launch-{id}");
-    }
-    format!("launch-{}", uuid::Uuid::new_v4())
+fn profile_key(account_id: Option<i64>) -> String {
+    account_id.map_or_else(|| "link-default".to_owned(), |id| format!("user-{id}"))
 }
 
 // Every launch has its own profile; carry the user's Sober config (including this launch's FFlags) into it.
@@ -659,10 +655,9 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn profile_keys_use_the_launch_tracker_id() {
-        let uri = "roblox-player:1+launchmode:play+gameinfo:x+browsertrackerid:1234567890123456+robloxLocale:en_us";
-        assert_eq!(profile_key(uri), "launch-1234567890123456");
-        assert!(profile_key("roblox-player:1+launchmode:play").starts_with("launch-"));
+    fn profile_keys_use_the_account_id() {
+        assert_eq!(profile_key(Some(123456789)), "user-123456789");
+        assert_eq!(profile_key(None), "link-default");
     }
 
     #[cfg(windows)]
@@ -682,7 +677,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("roalt-test-{}.txt", uuid::Uuid::new_v4()));
         let arg = Secret::new(format!("/c cd > \"{}\" & ping -n", out.display()));
 
-        let (pid, started) = start(&exe, &arg, &["2".into(), "127.0.0.1".into(), ">nul".into()]).unwrap();
+        let (pid, started) = start(None, &exe, &arg, &["2".into(), "127.0.0.1".into(), ">nul".into()]).unwrap();
         assert!(pid > 0 && started > 0);
         let deadline = Instant::now() + Duration::from_secs(10);
         let written = loop {

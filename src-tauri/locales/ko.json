@@ -504,7 +504,6 @@
   "This is a test alert from RoALT.": "RoALT의 테스트 알림입니다.",
   "This device doesn't get alerts. Turn on alerts on the device first.": "이 기기는 알림을 받지 않습니다. 먼저 기기에서 알림을 켜세요.",
   "Every client was closed at the time you set.": "설정한 시간에 모든 클라이언트를 닫았습니다.",
-  "Windows wouldn't make the shortcut: {why}": "Windows에서 바로 가기를 만들지 못했습니다: {why}",
   "Unlock RoALT, then use the shortcut again.": "RoALT 잠금을 해제한 뒤 바로 가기를 다시 사용하세요.",
   "Too many wrong tries. Try again in {seconds} s.": "잘못된 시도가 너무 많습니다. {seconds}초 후에 다시 시도하세요.",
   "Wrong master password or recovery code tries before this unlock: {n}.": "이번 잠금 해제 전에 마스터 비밀번호 또는 복구 코드를 잘못 입력한 횟수: {n}.",
@@ -539,5 +538,17 @@
   "Every account it was given fit.": "받은 계정이 모두 들어갔어요.",
   "Find my limit stopped early. Alts that ran with MAIN smooth: {n}.": "내 한계 찾기가 일찍 멈췄어요. MAIN이 부드러운 채로 돌아간 부계정: {n}.",
   "Find my limit is done. Alts that ran with MAIN smooth: {n}.": "내 한계 찾기가 끝났어요. MAIN이 부드러운 채로 돌아간 부계정: {n}.",
-  "{agent} used {action}": "{agent}이(가) {action}을(를) 사용했어요"
+  "{agent} used {action}": "{agent}이(가) {action}을(를) 사용했어요",
+  "Frame timing isn't available on this platform.": "Frame timing isn't available on this platform.",
+  "Bandwidth limits are only available on Windows.": "Bandwidth limits are only available on Windows.",
+  "Elevated PowerShell scripts are only available on Windows.": "Elevated PowerShell scripts are only available on Windows.",
+  "Windows signature verification isn't available on this platform.": "Windows signature verification isn't available on this platform.",
+  "ROALT_SOBER_BIN points to {path}, which isn't a file. Set it to Sober's program or unset it to use Flatpak.": "ROALT_SOBER_BIN points to {path}, which isn't a file. Set it to Sober's program or unset it to use Flatpak.",
+  "Sober isn't installed. Install it with Flatpak (flatpak install flathub org.vinegarhq.Sober), then try again.": "Sober isn't installed. Install it with Flatpak (flatpak install flathub org.vinegarhq.Sober), then try again.",
+  "Couldn't create Sober's profile folder {folder}: {why}": "Couldn't create Sober's profile folder {folder}: {why}",
+  "Could not start Sober's update: {why}": "Could not start Sober's update: {why}",
+  "Sober's update failed (exit {code}).": "Sober's update failed (exit {code}).",
+  "Sober's update took over 10 minutes and was stopped. Try again.": "Sober's update took over 10 minutes and was stopped. Try again.",
+  "Couldn't create the shortcut: {why}": "Couldn't create the shortcut: {why}",
+  "Windows Hello isn't available on Linux. Set a master password in Settings to reveal, copy, or export cookies.": "Windows Hello isn't available on Linux. Set a master password in Settings to reveal, copy, or export cookies."
 }

@@ -145,7 +145,6 @@ mod tests {
 #[cfg(windows)]
 pub use win::place;
 
-#[cfg(not(windows))]
 #[allow(dead_code)]
 mod linux {
     use crate::instances::process::WindowHandle as HWND;
@@ -156,6 +155,3 @@ mod linux {
         let _ = (dest, scale, places, window_of);
     }
 }
-
-#[cfg(not(windows))]
-pub use linux::place;

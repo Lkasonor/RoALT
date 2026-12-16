@@ -717,10 +717,15 @@ mod tests {
 
     #[test]
     fn session_helpers() {
-        assert_eq!(*wide("aZ_9"), [97, 90, 95, 57, 0]);
-        assert_eq!(*wide(""), [0]);
         assert_eq!(parse_url("https://www.roblox.com/home").unwrap().host_str(), Some("www.roblox.com"));
         assert!(parse_url("about:blank").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_helpers_encode_utf16() {
+        assert_eq!(*wide("aZ_9"), [97, 90, 95, 57, 0]);
+        assert_eq!(*wide(""), [0]);
     }
 
     #[test]

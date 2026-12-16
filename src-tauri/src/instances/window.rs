@@ -1166,7 +1166,7 @@ mod linux {
             return Some(id);
         }
         let out = tool_output("xprop", &["-root", "_NET_ACTIVE_WINDOW"])?;
-        let hex = out.rsplit_once('#')?.1.trim().split_whitespace().next()?.trim_start_matches("0x");
+        let hex = out.rsplit_once('#')?.1.split_whitespace().next()?.trim_start_matches("0x");
         u64::from_str_radix(hex, 16).ok().filter(|&id| id != 0)
     }
 
@@ -1793,10 +1793,9 @@ mod linux {
 
 #[cfg(not(windows))]
 pub use linux::{
-    FrameRect, Preview, ROBLOX_MIN, Rect, Shot, Show, Small, Status, Thumb, client_in_frame, cycle, default_frame, drag_style, frame_of, free_resize, grid,
-    hide_on_launch, micro, next_in_cycle, place, preview, recover, restore_cmd, retitle, retitled, set_style, show, show_all, slot_rect, small_size,
-    status_of, style_of, sweep, tile, unhide, user_sized,
+    Rect, Shot, Show, Status, Thumb, client_in_frame, cycle, default_frame, frame_of, hide_on_launch, micro, place, preview, recover, retitle, retitled, show,
+    show_all, slot_rect, sweep, tile, unhide,
 };
 
 #[cfg(not(windows))]
-pub(super) use linux::{UNHIDE_TIME, foreground_window, has_tool, hide, run_tool, tool_output};
+pub(super) use linux::{foreground_window, has_tool, hide, run_tool, tool_output};

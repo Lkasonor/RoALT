@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 #[macro_use]
 mod i18n;
+
 mod activity;
 mod autobackup;
 mod browse;
@@ -185,13 +187,27 @@ pub fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn normalize_absolute(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 pub fn move_target(current: &Path, path: &str) -> Result<PathBuf> {
     let refuse = |why: String| Err(AppError::Invalid(why));
     let path = Path::new(path.trim());
     if !path.is_absolute() {
         return refuse(tr!("Pick a full folder path, like D:\\RoALT."));
     }
-    let target = std::path::absolute(path)?;
+    let target = normalize_absolute(&std::path::absolute(path)?);
     if same_dir(&target, current) {
         return refuse(tr!("RoALT already keeps its data there."));
     }
@@ -1115,16 +1131,16 @@ mod tests {
         assert!(matches!(move_target(&current, ""), Err(AppError::Invalid(_))));
         assert!(refused(&current));
         assert!(refused(&tmp.join("current")));
-        assert!(refused(&tmp.join(r"current\.\")));
+        assert!(refused(&tmp.join("current/.")));
         assert!(refused(&current.join("sub")));
-        assert!(refused(&tmp.join(r"other\..\CURRENT\sub")));
+        assert!(refused(&tmp.join("current/../Current/sub")));
         for f in DB_FILES {
             let taken = tmp.join(format!("taken-{f}"));
             touch(&taken.join(f));
             assert!(refused(&taken), "{f}");
         }
 
-        let new = tmp.join(r"a\..\new");
+        let new = tmp.join("a/../new");
         assert_eq!(move_target(&current, &format!("  {}  ", new.display())).unwrap(), tmp.join("new"));
         let existing = tmp.join("existing");
         touch(&existing.join("notes.txt"));

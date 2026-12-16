@@ -738,10 +738,10 @@ mod linux {
 }
 
 #[cfg(not(windows))]
-pub use linux::{AfkClient, Plan, awake_wanted, due_at, plan, spawn};
+pub use linux::{AfkClient, due_at, spawn};
 
 #[cfg(not(windows))]
-pub(crate) use linux::{idle_ms, mark_ours, note_user, user_idle_ms};
+pub(crate) use linux::{mark_ours, note_user, user_idle_ms};
 
 #[cfg(not(windows))]
 pub(super) use linux::{KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, key, to_front};

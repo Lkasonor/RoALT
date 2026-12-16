@@ -231,7 +231,7 @@ async fn start(app: &AppHandle, link: &Secret) -> Result<()> {
         log::info!("Modpacks not applied to a link from the browser: {why}");
     }
     let (since, started_at) = (std::time::SystemTime::now(), crate::commands::now_ms());
-    let (pid, pid_start) = client::start(&exe, link, &[])?;
+    let (pid, pid_start) = client::start(None, &exe, link, &[])?;
     log::info!("started a roblox-player: link from the browser (pid {pid}, bootstrapper: {})", exe.bootstrapper);
     if let Some(id) = tracker_id(link.expose()) {
         let info = LaunchInfo {

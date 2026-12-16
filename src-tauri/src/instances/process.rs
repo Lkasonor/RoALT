@@ -808,6 +808,10 @@ mod tests {
     fn reads_another_process_command_line() {
         let mut child = sleeper();
         let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !command_line_has(pid, "30") && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(command_line_has(pid, "30"));
         assert!(!command_line_has(pid, TRAY_ARG));
         child.kill().unwrap();

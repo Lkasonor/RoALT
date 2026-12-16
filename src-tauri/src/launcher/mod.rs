@@ -189,7 +189,7 @@ pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Op
         }
     };
     let since = std::time::SystemTime::now();
-    let started = client::start(&exe, &uri::player_uri(&ticket, started_at, &place, production), &args);
+    let started = client::start(Some(account_id), &exe, &uri::player_uri(&ticket, started_at, &place, production), &args);
     match &started {
         Ok((pid, pid_start)) if waiting => {
             // A bootstrapper exits by design; only the log tells.

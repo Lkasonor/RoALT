@@ -712,9 +712,13 @@ nothex{}  RoALT.exe
 
         let good = dir.0.join("good.exe");
         let pinned = write_verified(&good, "0.6.0", DATA, &sig, &test_key()).unwrap();
-        assert!(OpenOptions::new().write(true).open(&good).is_err(), "no writer while pinned");
-        assert!(std::fs::remove_file(&good).is_err(), "no delete while pinned");
+        #[cfg(windows)]
+        {
+            assert!(OpenOptions::new().write(true).open(&good).is_err(), "no writer while pinned");
+            assert!(std::fs::remove_file(&good).is_err(), "no delete while pinned");
+        }
         drop(pinned);
+        #[cfg(windows)]
         assert!(OpenOptions::new().write(true).open(&good).is_ok());
     }
 }

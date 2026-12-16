@@ -521,7 +521,6 @@
   "This is a test alert from RoALT.": "Das ist eine Testbenachrichtigung von RoALT.",
   "This device doesn't get alerts. Turn on alerts on the device first.": "Dieses Gerät bekommt keine Benachrichtigungen. Schalte sie zuerst auf dem Gerät ein.",
   "Every client was closed at the time you set.": "Alle Clients wurden zur eingestellten Zeit geschlossen.",
-  "Windows wouldn't make the shortcut: {why}": "Windows hat die Verknüpfung nicht erstellt: {why}",
   "Unlock RoALT, then use the shortcut again.": "Entsperre RoALT und nutze die Verknüpfung dann erneut.",
   "Too many wrong tries. Try again in {seconds} s.": "Zu viele falsche Versuche. Versuche es in {seconds} s erneut.",
   "Wrong master password or recovery code tries before this unlock: {n}.": "Falsche Versuche mit Master-Passwort oder Wiederherstellungscode vor diesem Entsperren: {n}.",
@@ -556,5 +555,17 @@
   "Every account it was given fit.": "Alle Konten, die es bekam, passten.",
   "Find my limit stopped early. Alts that ran with MAIN smooth: {n}.": "„Mein Limit finden“ hat früh aufgehört. Alts, die mit flüssigem MAIN liefen: {n}.",
   "Find my limit is done. Alts that ran with MAIN smooth: {n}.": "„Mein Limit finden“ ist fertig. Alts, die mit flüssigem MAIN liefen: {n}.",
-  "{agent} used {action}": "{agent} hat {action} verwendet"
+  "{agent} used {action}": "{agent} hat {action} verwendet",
+  "Frame timing isn't available on this platform.": "Frame timing isn't available on this platform.",
+  "Bandwidth limits are only available on Windows.": "Bandwidth limits are only available on Windows.",
+  "Elevated PowerShell scripts are only available on Windows.": "Elevated PowerShell scripts are only available on Windows.",
+  "Windows signature verification isn't available on this platform.": "Windows signature verification isn't available on this platform.",
+  "ROALT_SOBER_BIN points to {path}, which isn't a file. Set it to Sober's program or unset it to use Flatpak.": "ROALT_SOBER_BIN points to {path}, which isn't a file. Set it to Sober's program or unset it to use Flatpak.",
+  "Sober isn't installed. Install it with Flatpak (flatpak install flathub org.vinegarhq.Sober), then try again.": "Sober isn't installed. Install it with Flatpak (flatpak install flathub org.vinegarhq.Sober), then try again.",
+  "Couldn't create Sober's profile folder {folder}: {why}": "Couldn't create Sober's profile folder {folder}: {why}",
+  "Could not start Sober's update: {why}": "Could not start Sober's update: {why}",
+  "Sober's update failed (exit {code}).": "Sober's update failed (exit {code}).",
+  "Sober's update took over 10 minutes and was stopped. Try again.": "Sober's update took over 10 minutes and was stopped. Try again.",
+  "Couldn't create the shortcut: {why}": "Couldn't create the shortcut: {why}",
+  "Windows Hello isn't available on Linux. Set a master password in Settings to reveal, copy, or export cookies.": "Windows Hello isn't available on Linux. Set a master password in Settings to reveal, copy, or export cookies."
 }

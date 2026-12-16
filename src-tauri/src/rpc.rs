@@ -378,7 +378,7 @@ fn game_of(s: &App, place_id: i64) -> Option<(String, Option<String>)> {
 
 pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut pipe: Option<File> = None;
+        let mut pipe: Option<IpcPipe> = None;
         let mut shown: Option<Presence> = None;
         let mut since = now_ms();
         let mut nonce = 0u64;

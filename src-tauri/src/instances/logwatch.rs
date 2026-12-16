@@ -92,7 +92,7 @@ fn linux_log_dirs() -> Vec<PathBuf> {
         let profiles = root.join("sober-profiles");
         let Ok(entries) = std::fs::read_dir(&profiles) else { continue };
         let mut logs: Vec<PathBuf> =
-            entries.flatten().filter_map(|e| Some(e.path().join("logs"))).filter(|p| p.is_dir()).collect();
+            entries.flatten().map(|e| e.path().join("logs")).filter(|p| p.is_dir()).collect();
         logs.sort();
         for dir in logs {
             push_unique(&mut dirs, dir);

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(windows)]
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -62,6 +63,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     }
     tray.build(app)?;
     crate::shortcuts::jump_list(app, &view.favourites);
+    #[cfg(windows)]
     if view.trouble > 0 {
         badge(app, true);
     }
@@ -81,6 +83,7 @@ pub fn refresh(app: &AppHandle) {
                 return;
             }
             APPLIED.store(generation, Ordering::Relaxed);
+            #[cfg(windows)]
             if shown().as_ref().map(|v| v.trouble > 0) != Some(view.trouble > 0) {
                 badge(&handle, view.trouble > 0);
             }
@@ -143,6 +146,7 @@ fn trouble(flagged: &[i64], list: &[Instance]) -> usize {
     flagged.iter().copied().chain(waiting).collect::<HashSet<_>>().len()
 }
 
+#[cfg(windows)]
 fn badge(app: &AppHandle, on: bool) {
     let Some(w) = app.get_webview_window("main") else { return };
     if let Err(e) = w.set_overlay_icon(on.then(|| Image::new_owned(badge_rgba(16), 16, 16))) {
@@ -150,6 +154,7 @@ fn badge(app: &AppHandle, on: bool) {
     }
 }
 
+#[cfg(windows)]
 fn badge_rgba(size: u32) -> Vec<u8> {
     let r = size as f32 / 2.0;
     (0..size * size)
@@ -441,6 +446,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_badge_is_a_round_dot() {
         let px = badge_rgba(16);
         assert_eq!(px.len(), 16 * 16 * 4);

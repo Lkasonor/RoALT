@@ -1190,7 +1190,7 @@ fn set_tier(pid: u32, t0: u64, tier: Tier) -> Result<()> {
                 log::debug!("process {pid}: priority not put back to normal: {e}");
             }
         } else {
-            return Err(AppError::Internal(tr!("Could not limit Roblox (process {pid}): {why}", pid = pid, why = e)));
+            log::debug!("process {pid}: priority not adjusted: {e}");
         }
     }
     let io = match tier {

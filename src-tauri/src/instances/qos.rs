@@ -172,7 +172,7 @@ mod linux {
 }
 
 #[cfg(not(windows))]
-pub use linux::{apply, boot_ms, run_elevated, script};
+pub use linux::{apply, boot_ms, script};
 
 #[cfg(test)]
 mod tests {

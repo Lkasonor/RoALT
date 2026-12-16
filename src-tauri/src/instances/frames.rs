@@ -474,7 +474,7 @@ mod linux {
 }
 
 #[cfg(not(windows))]
-pub use linux::{allow, block, ever_presented, presents, stats, status, stop, sync};
+pub use linux::{allow, block, ever_presented, stats, status, stop, sync};
 
 #[cfg(test)]
 mod tests {
