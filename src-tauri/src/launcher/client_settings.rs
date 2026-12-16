@@ -46,8 +46,45 @@ struct Kept {
     ours: [Vec<i64>; 3],
 }
 
+// Sober's own configuration file (FastFlags live under its `fflags` object).
+#[cfg(not(windows))]
+pub(crate) fn sober_config() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("ROALT_SOBER_CONFIG").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)?;
+    let flatpak = home.join(".var/app/org.vinegarhq.Sober/config/sober/config.json");
+    if flatpak.is_file() {
+        return Some(flatpak);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("sober").join("config.json"));
+    }
+    Some(flatpak)
+}
+
 fn file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Roblox").join("GlobalBasicSettings_13.xml"))
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Roblox").join("GlobalBasicSettings_13.xml"))
+    }
+    #[cfg(not(windows))]
+    {
+        // Sober runs Roblox in a Wine prefix inside its Flatpak data directory.
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)?;
+        let base = home.join(".var/app/org.vinegarhq.Sober/data/sober");
+        let users_dirs = [base.join("prefix/drive_c/users"), base.join("wineprefix/drive_c/users"), base.join("drive_c/users")];
+        for users in users_dirs {
+            let Ok(entries) = std::fs::read_dir(&users) else { continue };
+            for user in entries.flatten() {
+                let settings = user.path().join("AppData").join("Local").join("Roblox").join("GlobalBasicSettings_13.xml");
+                if settings.is_file() {
+                    return Some(settings);
+                }
+            }
+        }
+        None
+    }
 }
 
 fn get(text: &str, (tag, name): (&str, &str)) -> Option<i64> {
@@ -249,7 +286,10 @@ impl Undo {
 
 pub fn apply(db: &Db, fps: u32, low: bool) -> Option<Undo> {
     let Some(file) = file() else {
+        #[cfg(windows)]
         log::warn!("FPS cap and graphics skipped: LOCALAPPDATA isn't set");
+        #[cfg(not(windows))]
+        log::warn!("FPS cap and graphics skipped: Sober's Roblox settings file wasn't found");
         return None;
     };
     apply_at(db, file, fps, low)

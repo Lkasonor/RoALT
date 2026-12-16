@@ -5,15 +5,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tauri::webview::{Cookie, PlatformWebview};
+#[cfg(windows)]
+use tauri::webview::PlatformWebview;
+use tauri::webview::Cookie;
 use tauri::{AppHandle, Manager, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use url::Url;
+#[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2,
     ICoreWebView2_2, ICoreWebView2_19, ICoreWebView2CookieList, ICoreWebView2CookieManager, ICoreWebView2Settings4,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+#[cfg(windows)]
 use windows::core::{Interface, PCWSTR, w};
 use zeroize::Zeroizing;
 
@@ -234,6 +240,7 @@ impl Drop for LoginSlot {
     }
 }
 
+#[cfg(windows)]
 pub(crate) async fn harden(window: &Webview, cookie: Option<Secret>, script: Option<Zeroizing<String>>, sign_in: bool) -> Result<u32> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     window.with_webview(move |pv| {
@@ -249,6 +256,26 @@ pub(crate) async fn harden(window: &Webview, cookie: Option<Secret>, script: Opt
     })?
 }
 
+#[cfg(not(windows))]
+pub(crate) async fn harden(window: &Webview, cookie: Option<Secret>, script: Option<Zeroizing<String>>, _sign_in: bool) -> Result<u32> {
+    if let Some(cookie) = cookie {
+        let c = Cookie::build((".ROBLOSECURITY".to_owned(), cookie.expose().to_owned()))
+            .domain(".roblox.com".to_owned())
+            .path("/".to_owned())
+            .secure(true)
+            .http_only(true)
+            .build();
+        if let Err(e) = window.set_cookie(c) {
+            log::warn!("webview: could not set auth cookie: {e}");
+        }
+    }
+    if let Some(script) = script {
+        let _ = window.eval(script.as_str());
+    }
+    Ok(std::process::id())
+}
+
+#[cfg(windows)]
 fn harden_webview(pv: &PlatformWebview, cookie: Option<&Secret>, script: Option<&[u16]>, sign_in: bool) -> windows::core::Result<u32> {
     // SAFETY: COM calls on the main thread (with_webview) on live WebView2 interfaces; `value` outlives the call that reads it.
     unsafe {
@@ -295,6 +322,7 @@ fn harden_webview(pv: &PlatformWebview, cookie: Option<&Secret>, script: Option<
 
 /// # Safety
 /// A live `wv`, on the main thread (inside `with_webview`).
+#[cfg(windows)]
 unsafe fn delete_auth_cookie(wv: &ICoreWebView2) -> windows::core::Result<()> {
     // SAFETY: as the function's contract.
     unsafe {
@@ -304,8 +332,10 @@ unsafe fn delete_auth_cookie(wv: &ICoreWebView2) -> windows::core::Result<()> {
     }
 }
 
+#[cfg(any(windows, test))]
 const SIGN_IN_PROVIDERS: [&str; 2] = ["google.com", "apple.com"];
 
+#[cfg(any(windows, test))]
 fn is_sign_in_provider(domain: &str) -> bool {
     let d = domain.trim_start_matches('.').to_ascii_lowercase();
     SIGN_IN_PROVIDERS.iter().any(|p| d == *p || d.ends_with(&format!(".{p}")))
@@ -313,6 +343,7 @@ fn is_sign_in_provider(domain: &str) -> bool {
 
 /// # Safety
 /// Live interfaces, on the main thread (WebView2 calls the GetCookies handler there).
+#[cfg(windows)]
 unsafe fn delete_sign_in_providers(mgr: &ICoreWebView2CookieManager, list: &ICoreWebView2CookieList) -> windows::core::Result<()> {
     // SAFETY: as the function's contract; `take_pwstr` frees the string it hands out.
     unsafe {
@@ -330,6 +361,7 @@ unsafe fn delete_sign_in_providers(mgr: &ICoreWebView2CookieManager, list: &ICor
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn clear_cookies(window: &Webview, auth: bool) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     let label = window.label().to_owned();
@@ -372,12 +404,22 @@ pub(crate) fn clear_cookies(window: &Webview, auth: bool) -> bool {
     matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(true))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn clear_cookies(window: &Webview, auth: bool) -> bool {
+    if auth {
+        window.clear_all_browsing_data().is_ok()
+    } else {
+        true
+    }
+}
+
 async fn clear_cookies_async(window: &Webview, auth: bool) -> bool {
     let window = window.clone();
     tauri::async_runtime::spawn_blocking(move || clear_cookies(&window, auth)).await.unwrap_or(false)
 }
 
 // WebView2 runtimes before 1.0.2210 cannot set a memory target.
+#[cfg(windows)]
 pub fn memory_target(wv: &Webview, low: bool) {
     let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
     let r = wv.with_webview(move |pv| {
@@ -392,6 +434,10 @@ pub fn memory_target(wv: &Webview, low: bool) {
     }
 }
 
+#[cfg(not(windows))]
+pub fn memory_target(_wv: &Webview, _low: bool) {}
+
+#[cfg(windows)]
 pub fn log_process_failures(window: &WebviewWindow) {
     let label = window.label().to_string();
     let r = window.with_webview(move |pv| {
@@ -418,6 +464,10 @@ pub fn log_process_failures(window: &WebviewWindow) {
     }
 }
 
+#[cfg(not(windows))]
+pub fn log_process_failures(_window: &WebviewWindow) {}
+
+#[cfg(windows)]
 fn wide(s: &str) -> Zeroizing<Vec<u16>> {
     Zeroizing::new(s.encode_utf16().chain([0]).collect())
 }
@@ -498,6 +548,7 @@ pub(crate) fn creating(url: &Url) -> bool {
         || ((host == "www.roblox.com" || host == "roblox.com") && ["/develop", "/create", "/build"].iter().any(|p| path == *p || path.starts_with(&format!("{p}/"))))
 }
 
+#[cfg(any(windows, test))]
 fn allowed_uri(uri: &str, sign_in: bool) -> bool {
     uri.parse().is_ok_and(|u| allowed_on(&u, sign_in))
 }
@@ -508,6 +559,7 @@ fn is_roblox(domain: &str) -> bool {
 }
 
 // A profile folder stays locked until its browser process has exited.
+#[cfg(windows)]
 pub(crate) fn wait_for_exit(pid: u32) {
     // SAFETY: the handle is used only here and closed before returning.
     unsafe {
@@ -517,6 +569,18 @@ pub(crate) fn wait_for_exit(pid: u32) {
             }
             let _ = CloseHandle(h);
         }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn wait_for_exit(pid: u32) {
+    if pid == std::process::id() || pid == 0 {
+        return;
+    }
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while proc_dir.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -562,6 +626,7 @@ mod tests {
         assert!(remove_profile(&d) && remove_profile(&d), "a missing folder counts as removed");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_profile_left_behind_stays_marked() {
         use std::os::windows::fs::OpenOptionsExt;

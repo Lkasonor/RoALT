@@ -1,5 +1,8 @@
+#[cfg(windows)]
 use std::fs::{File, OpenOptions};
+#[cfg(windows)]
 use std::io::Write;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{authenticode, client};
+#[cfg(windows)]
+use super::authenticode;
+use super::client;
 use crate::App;
 use crate::commands::{blocking, lock, now_secs};
 use crate::error::{AppError, Result};
@@ -19,9 +24,12 @@ use crate::roblox_api::endpoints;
 pub const CLIENT_EVENT: &str = "roblox://client";
 pub const INSTALL_EVENT: &str = "roblox://install";
 const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+#[cfg(windows)]
 const MAX_INSTALLER: u64 = 50_000_000;
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+#[cfg(windows)]
 pub(crate) const FILE_SHARE_READ: u32 = 0x1;
+#[cfg(windows)]
 fn bootstrapper() -> String {
     tr!("A bootstrapper (e.g. Bloxstrap) manages this Roblox install and keeps it up to date; RoALT leaves it alone.")
 }
@@ -166,17 +174,20 @@ pub async fn restart_fleet(app: AppHandle) {
     crate::discord::notify(&app, crate::discord::Event::FleetUpdated { version, started, total: plan.len() });
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn installer_url(version: &str) -> Option<String> {
     is_version(version).then(|| format!("{}{version}-RobloxPlayerInstaller.exe", endpoints::SETUP))
 }
 
 // A bootstrapper updating Roblox closes every client.
 // Roblox moves the registry's channel per account; bootstrappers mostly keep to production.
+#[cfg(any(windows, test))]
 fn bootstrapper_would_close(installed: Option<&str>, live: &[Option<&str>], running: usize) -> bool {
     let mut known = live.iter().flatten().peekable();
     running > 0 && known.peek().is_some() && known.all(|l| outdated(installed, Some(l)))
 }
 
+#[cfg(windows)]
 async fn channel_version(s: &App) -> Option<String> {
     let channel = client::channel()?;
     s.api
@@ -186,6 +197,7 @@ async fn channel_version(s: &App) -> Option<String> {
         .ok()
 }
 
+#[cfg(windows)]
 pub async fn update_hold(s: &App, closing: usize) -> Option<String> {
     let exe = client::find().ok()?;
     let running = crate::instances::process::roblox_processes().len().saturating_sub(closing);
@@ -211,6 +223,12 @@ pub async fn update_hold(s: &App, closing: usize) -> Option<String> {
         return None;
     }
     Some(tr!("Roblox has an update, and installing it would close every running client. Close your clients first, then launch."))
+}
+
+#[cfg(not(windows))]
+pub async fn update_hold(_s: &App, _closing: usize) -> Option<String> {
+    // Sober manages its own Roblox updates through Flatpak; RoALT never installs over it.
+    None
 }
 
 pub fn note_started(s: &App, exe: &client::ClientExe, production: bool, pid: u32, started: u64) {
@@ -270,6 +288,7 @@ async fn production_version(s: &App) -> Option<String> {
 
 // Roblox rewrites clientExe and the registry's channel for whichever account last played; a client
 // whose build differs from the channel it asks about runs the installer, which closes every client.
+#[cfg(windows)]
 pub async fn launch_client(s: &App) -> Result<(client::ClientExe, bool, bool)> {
     let exe = client::find()?;
     let managed = client::managed_by_bootstrapper(&exe);
@@ -287,6 +306,22 @@ pub async fn launch_client(s: &App) -> Result<(client::ClientExe, bool, bool)> {
         log::warn!("Roblox's live version isn't installed: the updated client won't have this launch's graphics flags, which go in the old version's folder");
     }
     Ok((chosen.0, chosen.1, updates))
+}
+
+#[cfg(not(windows))]
+pub async fn launch_client(s: &App) -> Result<(client::ClientExe, bool, bool)> {
+    let exe = client::find()?;
+    // Sober updates Roblox inside its Flatpak; keep the UI's latest version fresh without holding launches.
+    let live = production_version(s).await;
+    let chosen = launch_choice(exe, true, live.as_deref(), client::installed_build);
+    log::info!(
+        "launching {} with Sober (production: {}, Roblox's live version: {live:?}, channel: {:?}, roblox-player handler: {:?})",
+        chosen.0.path.display(),
+        chosen.1,
+        client::channel(),
+        client::handler(),
+    );
+    Ok((chosen.0, false, false))
 }
 
 fn launch_choice(exe: client::ClientExe, managed: bool, live: Option<&str>, installed: impl FnOnce(&str) -> Option<PathBuf>) -> (client::ClientExe, bool) {
@@ -388,6 +423,7 @@ pub async fn install(app: &AppHandle) -> Result<RobloxClient> {
     result.map(|()| publish(app))
 }
 
+#[cfg(windows)]
 async fn run_install(app: &AppHandle, s: &App) -> Result<()> {
     if s.bulk.any_busy() {
         return Err(AppError::Invalid(tr!("Wait for the running launch, batch or auto-rejoin to finish, then install Roblox.")));
@@ -451,6 +487,61 @@ async fn run_install(app: &AppHandle, s: &App) -> Result<()> {
     }
 }
 
+#[cfg(not(windows))]
+async fn run_install(app: &AppHandle, s: &App) -> Result<()> {
+    if s.bulk.any_busy() {
+        return Err(AppError::Invalid(tr!("Wait for the running launch, batch or auto-rejoin to finish, then install Roblox.")));
+    }
+    if !crate::instances::process::roblox_processes().is_empty() {
+        return Err(AppError::Invalid(tr!("Close every Roblox client first: installing Roblox ends them.")));
+    }
+    let exe = client::find()?;
+    let emit = |p: InstallProgress| {
+        let _ = app.emit(INSTALL_EVENT, p);
+    };
+    if exe.path.file_name().is_some_and(|n| n.to_str().is_some_and(|n| n == "flatpak")) {
+        emit(InstallProgress::Installing);
+        let flatpak = exe.path.clone();
+        log::info!("updating Sober through Flatpak");
+        blocking(move || run_flatpak_update(&flatpak, INSTALL_TIMEOUT)).await??;
+    } else {
+        log::info!("Sober is managed outside Flatpak ({}); nothing to update", exe.path.display());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run_flatpak_update(flatpak: &Path, timeout: Duration) -> Result<()> {
+    let mut child = Command::new(flatpak)
+        .args(["update", "-y", "org.vinegarhq.Sober"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| AppError::Internal(tr!("Could not start Sober's update: {why}", why = e)))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if status.success() {
+                return Ok(());
+            }
+            let code = status.code().map_or("signal".to_owned(), |c| c.to_string());
+            return Err(AppError::Internal(tr!("Sober's update failed (exit {code}).", code = code)));
+        }
+        if Instant::now() > deadline {
+            if let Err(e) = child.kill() {
+                log::warn!("could not end Sober's update (pid {}): {e}", child.id());
+            }
+            if let Err(e) = child.wait() {
+                log::warn!("could not wait for Sober's update (pid {}): {e}", child.id());
+            }
+            return Err(AppError::Internal(tr!("Sober's update took over 10 minutes and was stopped. Try again.")));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(windows)]
 fn run(exe: &Path, timeout: Duration) -> Result<Option<i32>> {
     let dir = exe.parent().ok_or_else(|| AppError::Internal("installer folder unknown".into()))?;
     let mut child = Command::new(exe)
@@ -527,12 +618,12 @@ mod tests {
     #[test]
     fn version_folders() {
         let v = |p: &str| installed_version(Path::new(p));
-        let own = r"C:\Users\you\AppData\Local\Roblox\Versions\version-9ac8595712b447a7\RobloxPlayerBeta.exe";
+        let own = "C:/Users/you/AppData/Local/Roblox/Versions/version-9ac8595712b447a7/RobloxPlayerBeta.exe";
         assert_eq!(v(own).as_deref(), Some("version-9ac8595712b447a7"));
-        assert_eq!(v(r"D:\R\VERSIONS\Version-9AC8595712B447A7\RobloxPlayerBeta.exe").as_deref(), Some("version-9ac8595712b447a7"));
-        assert_eq!(v(r"C:\Users\you\AppData\Local\Bloxstrap\Bloxstrap.exe"), None);
-        assert_eq!(v(r"C:\Roblox\Other\version-9ac8595712b447a7\RobloxPlayerBeta.exe"), None);
-        assert_eq!(v(r"C:\Roblox\Versions\version-xyz\RobloxPlayerBeta.exe"), None);
+        assert_eq!(v("D:/R/VERSIONS/Version-9AC8595712B447A7/RobloxPlayerBeta.exe").as_deref(), Some("version-9ac8595712b447a7"));
+        assert_eq!(v("C:/Users/you/AppData/Local/Bloxstrap/Bloxstrap.exe"), None);
+        assert_eq!(v("C:/Roblox/Other/version-9ac8595712b447a7/RobloxPlayerBeta.exe"), None);
+        assert_eq!(v("C:/Roblox/Versions/version-xyz/RobloxPlayerBeta.exe"), None);
         assert_eq!(v("RobloxPlayerBeta.exe"), None);
     }
 
@@ -587,6 +678,7 @@ mod tests {
         assert!(not_rolled_out(live, &[probe(live, None, true), probe(live, old, true)]), "any one is enough");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_custom_install_folder_counts() {
         let exe = Path::new(r"D:\Games\Roblox\Versions\version-aaaaaaaaaaaaaaaa\RobloxPlayerBeta.exe");
@@ -651,6 +743,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn run_waits_for_a_write_locked_program() {
         let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
@@ -666,5 +759,15 @@ mod tests {
         drop(dir);
         assert!(!path.exists());
         assert!(run(&path.join("missing.exe"), Duration::from_secs(1)).is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn temp_dir_is_removed_on_drop() {
+        let dir = TempDir::new("roalt-install-").unwrap();
+        let path = dir.0.clone();
+        assert!(path.is_dir());
+        drop(dir);
+        assert!(!path.exists());
     }
 }

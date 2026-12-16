@@ -1,6 +1,8 @@
 // Roblox on a PC without a touchscreen never shows its thumbstick (measured 2026-11-22): the phone holds
 // the movement keys instead. Windows cancels a touch contact that stops getting frames.
 
+#[cfg(windows)]
+mod windows {
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
@@ -22,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use uuid::Uuid;
 
-use super::{afk, process, window};
+use crate::instances::{afk, process, window};
 
 const RESTORED: Duration = Duration::from_millis(300);
 const KEEP_ALIVE: Duration = Duration::from_millis(60);
@@ -894,3 +896,441 @@ mod tests {
         assert_eq!(c.rcContact, RECT { left: 8, top: 18, right: 12, bottom: 22 });
     }
 }
+}
+
+#[cfg(windows)]
+pub use windows::{
+    Client, MoveKey, Phase, camera_drag, holding, key, release_all, release_now, release_owner, tap_key, touch,
+};
+
+#[cfg(not(windows))]
+mod linux {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    use uuid::Uuid;
+
+    use crate::instances::process::WindowHandle as HWND;
+    use crate::instances::{afk, process, window};
+
+    const RESTORED: Duration = Duration::from_millis(300);
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Phase {
+        Down,
+        Move,
+        Up,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum MoveKey {
+        W,
+        A,
+        S,
+        D,
+        Jump,
+    }
+
+    impl MoveKey {
+        pub fn parse(code: &str) -> Option<Self> {
+            Some(match code {
+                "KeyW" => Self::W,
+                "KeyA" => Self::A,
+                "KeyS" => Self::S,
+                "KeyD" => Self::D,
+                "Space" => Self::Jump,
+                _ => return None,
+            })
+        }
+
+        fn scan(self) -> u16 {
+            match self {
+                Self::W => 0x11,
+                Self::A => 0x1E,
+                Self::S => 0x1F,
+                Self::D => 0x20,
+                Self::Jump => 0x39,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Client {
+        pub pid: u32,
+        pub started: Option<u64>,
+    }
+
+    impl Client {
+        pub const NONE: Client = Client { pid: 0, started: None };
+    }
+
+    #[derive(Clone, Copy)]
+    struct HeldKey {
+        owner: Uuid,
+        key: MoveKey,
+        client: Client,
+    }
+
+    struct HeldFinger {
+        owner: Uuid,
+        device: Uuid,
+        finger: u32,
+        client: Client,
+        at: (i32, i32),
+    }
+
+    struct HeldDrag {
+        owner: Uuid,
+        client: Client,
+        at: (i32, i32),
+    }
+
+    #[derive(Default)]
+    struct State {
+        keys: Vec<HeldKey>,
+        fingers: Vec<HeldFinger>,
+        drags: Vec<HeldDrag>,
+    }
+
+    static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+    static HOLDING: AtomicBool = AtomicBool::new(false);
+
+    fn state() -> MutexGuard<'static, State> {
+        STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn blocked() -> bool {
+        CLOSED.load(Ordering::SeqCst) || crate::session::locked()
+    }
+
+    fn refresh_holding(st: &State) {
+        HOLDING.store(!st.keys.is_empty() || !st.fingers.is_empty() || !st.drags.is_empty(), Ordering::SeqCst);
+    }
+
+    pub fn holding() -> bool {
+        HOLDING.load(Ordering::SeqCst)
+    }
+
+    fn input_tools() -> (bool, bool) {
+        static YDOTOOL: LazyLock<bool> = LazyLock::new(|| window::has_tool("ydotool"));
+        static XDOTOOL: LazyLock<bool> = LazyLock::new(|| window::has_tool("xdotool"));
+        (*YDOTOOL, *XDOTOOL)
+    }
+
+    fn has_input_tool() -> bool {
+        let (ydotool, xdotool) = input_tools();
+        ydotool || xdotool
+    }
+
+    fn xdo(args: &[&str]) -> bool {
+        window::run_tool("xdotool", args)
+    }
+
+    fn xdo_available() -> bool {
+        input_tools().1
+    }
+
+    fn xdo_move((x, y): (i32, i32)) -> bool {
+        let (x, y) = (x.to_string(), y.to_string());
+        xdo(&["mousemove", &x, &y])
+    }
+
+    fn xdo_move_relative(dx: i32, dy: i32) -> bool {
+        let (dx, dy) = (dx.to_string(), dy.to_string());
+        xdo(&["mousemove_relative", "--", &dx, &dy])
+    }
+
+    fn in_front(hwnd: HWND) -> bool {
+        window::foreground_window() == Some(hwnd)
+    }
+
+    fn same_client(client: Client) -> bool {
+        process::start_time(client.pid) == client.started
+    }
+
+    fn front(client: Client) -> bool {
+        if !has_input_tool() || !same_client(client) || process::hung(client.pid) {
+            return false;
+        }
+        let Some((hwnd, minimized)) = process::main_window(client.pid) else { return false };
+        if !minimized && in_front(hwnd) {
+            return !blocked();
+        }
+        if minimized {
+            window::unhide(client.pid, hwnd);
+            sleep(RESTORED);
+        }
+        if blocked() {
+            return false;
+        }
+        let ok = in_front(hwnd) || afk::to_front(hwnd);
+        ok && !blocked()
+    }
+
+    fn scale_box(left: i32, top: i32, right: i32, bottom: i32, x: f32, y: f32) -> (i32, i32) {
+        (
+            left + (x * (right - left - 1).max(0) as f32).round() as i32,
+            top + (y * (bottom - top - 1).max(0) as f32).round() as i32,
+        )
+    }
+
+    fn client_point(hwnd: HWND, x: f32, y: f32) -> Option<(i32, i32)> {
+        let (r, _) = window::client_in_frame(hwnd)?;
+        Some(scale_box(r.left, r.top, r.right, r.bottom, x, y))
+    }
+
+    fn send_key(key: MoveKey, down: bool) {
+        let flags = if down { afk::KEYEVENTF_SCANCODE } else { afk::KEYEVENTF_SCANCODE | afk::KEYEVENTF_KEYUP };
+        afk::key(0, key.scan(), flags);
+    }
+
+    pub fn key(owner: Uuid, _device: Uuid, client: Client, key: MoveKey, down: bool, repeat: bool) -> bool {
+        if CLOSED.load(Ordering::SeqCst) {
+            return false;
+        }
+        if !down {
+            let mut st = state();
+            let mut removed = Vec::new();
+            st.keys.retain(|k| {
+                if k.owner == owner && k.key == key {
+                    removed.push(k.key);
+                    false
+                } else {
+                    true
+                }
+            });
+            for released in removed {
+                if !st.keys.iter().any(|k| k.key == released) {
+                    send_key(released, false);
+                }
+            }
+            refresh_holding(&st);
+            return true;
+        }
+        {
+            let st = state();
+            if st.keys.iter().any(|k| k.owner == owner && k.key == key) || repeat {
+                return true;
+            }
+        }
+        if blocked() || !front(client) {
+            return false;
+        }
+        let mut st = state();
+        if st.keys.iter().any(|k| k.owner == owner && k.key == key) {
+            return true;
+        }
+        let already = st.keys.iter().any(|k| k.key == key);
+        st.keys.push(HeldKey { owner, key, client });
+        if !already {
+            send_key(key, true);
+        }
+        refresh_holding(&st);
+        true
+    }
+
+    pub fn touch(owner: Uuid, device: Uuid, client: Client, finger: u32, x: f32, y: f32, phase: Phase) -> bool {
+        if CLOSED.load(Ordering::SeqCst) {
+            return false;
+        }
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        match phase {
+            Phase::Down => {
+                if blocked() || !xdo_available() || !front(client) {
+                    return false;
+                }
+                let Some((hwnd, _)) = process::main_window(client.pid) else { return false };
+                let Some(at) = client_point(hwnd, x, y) else { return false };
+                if !(xdo_move(at) && xdo(&["mousedown", "1"])) {
+                    return false;
+                }
+                let mut st = state();
+                st.fingers.retain(|f| !(f.owner == owner && f.device == device && f.finger == finger));
+                st.fingers.push(HeldFinger { owner, device, finger, client, at });
+                refresh_holding(&st);
+                true
+            }
+            Phase::Move => {
+                if blocked() {
+                    return false;
+                }
+                let mut st = state();
+                let Some(f) = st.fingers.iter_mut().find(|f| f.owner == owner && f.device == device && f.finger == finger) else {
+                    return true;
+                };
+                let Some((hwnd, _)) = process::main_window(f.client.pid) else { return false };
+                let Some(at) = client_point(hwnd, x, y) else { return false };
+                if at != f.at {
+                    f.at = at;
+                    let _ = xdo_move(at);
+                }
+                true
+            }
+            Phase::Up => {
+                let mut st = state();
+                let Some(i) = st.fingers.iter().position(|f| f.owner == owner && f.device == device && f.finger == finger) else {
+                    return true;
+                };
+                st.fingers.remove(i);
+                if st.fingers.is_empty() {
+                    let _ = xdo(&["mouseup", "1"]);
+                }
+                refresh_holding(&st);
+                true
+            }
+        }
+    }
+
+    pub fn camera_drag(owner: Uuid, _device: Uuid, client: Client, x: f32, y: f32, phase: Phase) -> bool {
+        if CLOSED.load(Ordering::SeqCst) {
+            return false;
+        }
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        match phase {
+            Phase::Down => {
+                if blocked() || !xdo_available() || !front(client) {
+                    return false;
+                }
+                let Some((hwnd, _)) = process::main_window(client.pid) else { return false };
+                let Some(at) = client_point(hwnd, x, y) else { return false };
+                if !(xdo_move(at) && xdo(&["mousedown", "3"])) {
+                    return false;
+                }
+                let mut st = state();
+                st.drags.retain(|d| d.owner != owner);
+                st.drags.push(HeldDrag { owner, client, at });
+                refresh_holding(&st);
+                true
+            }
+            Phase::Move => {
+                if blocked() {
+                    return false;
+                }
+                let mut st = state();
+                let Some(d) = st.drags.iter_mut().find(|d| d.owner == owner) else { return true };
+                let Some((hwnd, _)) = process::main_window(d.client.pid) else { return false };
+                let Some(at) = client_point(hwnd, x, y) else { return false };
+                let (dx, dy) = (at.0 - d.at.0, at.1 - d.at.1);
+                d.at = at;
+                if dx != 0 || dy != 0 {
+                    let _ = xdo_move_relative(dx, dy);
+                }
+                true
+            }
+            Phase::Up => {
+                let mut st = state();
+                let before = st.drags.len();
+                st.drags.retain(|d| d.owner != owner);
+                if st.drags.len() != before {
+                    let _ = xdo(&["mouseup", "3"]);
+                    refresh_holding(&st);
+                }
+                true
+            }
+        }
+    }
+
+    pub fn release_all() {
+        let mut st = state();
+        let keys: Vec<MoveKey> = st.keys.drain(..).map(|k| k.key).collect();
+        let mut seen = Vec::new();
+        for key in keys {
+            if !seen.contains(&key) {
+                send_key(key, false);
+                seen.push(key);
+            }
+        }
+        if !st.fingers.is_empty() {
+            let _ = xdo(&["mouseup", "1"]);
+        }
+        if !st.drags.is_empty() {
+            let _ = xdo(&["mouseup", "3"]);
+        }
+        st.fingers.clear();
+        st.drags.clear();
+        refresh_holding(&st);
+    }
+
+    pub fn release_owner(owner: Uuid) {
+        let mut st = state();
+        let mut removed = Vec::new();
+        st.keys.retain(|k| {
+            if k.owner == owner {
+                removed.push(k.key);
+                false
+            } else {
+                true
+            }
+        });
+        for released in removed {
+            if !st.keys.iter().any(|k| k.key == released) {
+                send_key(released, false);
+            }
+        }
+        let had_fingers = st.fingers.iter().any(|f| f.owner == owner);
+        if had_fingers {
+            st.fingers.retain(|f| f.owner != owner);
+            if st.fingers.is_empty() {
+                let _ = xdo(&["mouseup", "1"]);
+            }
+        }
+        let had_drag = st.drags.iter().any(|d| d.owner == owner);
+        if had_drag {
+            st.drags.retain(|d| d.owner != owner);
+            let _ = xdo(&["mouseup", "3"]);
+        }
+        refresh_holding(&st);
+    }
+
+    pub fn release_now(_wait: Duration) {
+        CLOSED.store(true, Ordering::SeqCst);
+        release_all();
+    }
+
+    pub fn tap_key(client: Client, scan: u16) -> bool {
+        if CLOSED.load(Ordering::SeqCst) || blocked() || !front(client) {
+            return false;
+        }
+        afk::key(0, scan, afk::KEYEVENTF_SCANCODE);
+        sleep(Duration::from_millis(50));
+        afk::key(0, scan, afk::KEYEVENTF_SCANCODE | afk::KEYEVENTF_KEYUP);
+        true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_the_joystick_and_jump_keys_parse() {
+            assert_eq!(MoveKey::parse("KeyW").map(MoveKey::scan), Some(0x11));
+            assert_eq!(MoveKey::parse("KeyD").map(MoveKey::scan), Some(0x20));
+            assert_eq!(MoveKey::parse("Space").map(MoveKey::scan), Some(0x39));
+            assert_eq!(MoveKey::parse("KeyQ"), None);
+            assert_eq!(MoveKey::parse("Escape"), None);
+        }
+
+        #[test]
+        fn corners_of_the_picture_land_on_the_client_area() {
+            assert_eq!(scale_box(100, 50, 900, 650, 0.0, 0.0), (100, 50));
+            assert_eq!(scale_box(100, 50, 900, 650, 1.0, 1.0), (899, 649));
+            assert_eq!(scale_box(100, 50, 900, 650, 0.5, 0.5), (500, 350));
+        }
+
+        #[test]
+        fn nothing_is_queued_once_roalt_is_exiting() {
+            release_now(Duration::ZERO);
+            assert!(blocked());
+            assert!(!key(Uuid::new_v4(), Uuid::new_v4(), Client::NONE, MoveKey::W, true, false));
+            assert!(!touch(Uuid::new_v4(), Uuid::new_v4(), Client::NONE, 0, 0.5, 0.5, Phase::Up));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub use linux::{
+    Client, MoveKey, Phase, camera_drag, holding, key, release_all, release_now, release_owner, tap_key, touch,
+};

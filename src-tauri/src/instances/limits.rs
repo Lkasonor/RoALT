@@ -1,52 +1,70 @@
 // Roblox has no per-client frame cap that can be set without touching the client: a CPU cap is what lowers its load.
 
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::mem::offset_of;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(windows)]
 use windows::Win32::Foundation::HANDLE;
+#[cfg(windows)]
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_CPU_RATE_CONTROL, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
     JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
     JobObjectCpuRateControlInformation, SetInformationJobObject,
 };
+#[cfg(windows)]
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::{
     CACHE_RELATIONSHIP, CacheUnified, CpuSetInformation, GROUP_AFFINITY, GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationCache,
     SYSTEM_CPU_SET_INFORMATION, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetProcessAffinityMask, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW, SetProcessAffinityMask, NORMAL_PRIORITY_CLASS,
     PROCESS_ACCESS_RIGHTS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     ProcessMemoryPriority, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
 };
+#[cfg(windows)]
 use windows::core::{BOOL, Owned, PCWSTR};
 
+#[cfg(windows)]
 use super::process::{open, started};
+#[cfg(not(windows))]
+use super::process::start_time;
 use crate::error::{AppError, Result};
 use super::tuner::Levels;
 use crate::model::{Limits, Settings, TunerMode};
 
+#[cfg(windows)]
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn D3DKMTSetProcessSchedulingPriorityClass(process: HANDLE, priority: i32) -> i32;
     #[cfg(test)]
     fn D3DKMTGetProcessSchedulingPriorityClass(process: HANDLE, priority: *mut i32) -> i32;
 }
+#[cfg(windows)]
 const GPU_BELOW_NORMAL: i32 = 1;
+#[cfg(windows)]
 const GPU_NORMAL: i32 = 2;
+#[cfg(windows)]
 const GPU_ABOVE_NORMAL: i32 = 3;
 
+#[cfg(windows)]
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtSetInformationProcess(process: HANDLE, class: u32, info: *const std::ffi::c_void, len: u32) -> i32;
 }
+#[cfg(windows)]
 const PROCESS_IO_PRIORITY: u32 = 33;
+#[cfg(windows)]
 const IO_LOW: u32 = 1;
+#[cfg(windows)]
 const IO_NORMAL: u32 = 2;
 
 const FIRST_TRIM: Duration = Duration::from_secs(120);
@@ -74,10 +92,13 @@ fn memory_line(r: &super::metrics::Reading) -> String {
     format!("working set {} MB, private working set {} MB, commit {} MB", r.working_set >> 20, r.memory >> 20, r.private >> 20)
 }
 
+#[cfg(windows)]
 pub(crate) struct Job(Owned<HANDLE>);
 // SAFETY: a job handle may be used from any thread; the Limiter's copy is only used under its lock, the Tuner lease's under the lease's.
+#[cfg(windows)]
 unsafe impl Send for Job {}
 
+#[cfg(windows)]
 impl Job {
     fn duplicate(&self) -> Option<Job> {
         use windows::Win32::Foundation::{DUPLICATE_HANDLE_OPTIONS, DuplicateHandle};
@@ -88,6 +109,18 @@ impl Job {
             .inspect_err(|e| log::debug!("job handle not copied: {e}"))
             .ok()?;
         Some(Job(unsafe { Owned::new(copy) }))
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) struct Job {
+    pid: u32,
+}
+
+#[cfg(not(windows))]
+impl Job {
+    fn duplicate(&self) -> Option<Job> {
+        Some(Job { pid: self.pid })
     }
 }
 
@@ -144,6 +177,7 @@ impl Applied {
         self.steady = None;
     }
 
+    #[cfg(windows)]
     fn set_job_cap(&mut self, cap: Option<u8>) -> Result<()> {
         if let Some(job) = &self.job {
             return set_cap(job, cap);
@@ -154,6 +188,19 @@ impl Applied {
         set_cap(&job, cap)?;
         // SAFETY: both handles are live; the process handle closes on drop.
         unsafe { AssignProcessToJobObject(*job.0, *h) }.map_err(|e| failed(pid, e))?;
+        self.job = Some(job);
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn set_job_cap(&mut self, cap: Option<u8>) -> Result<()> {
+        if let Some(job) = &self.job {
+            return set_cap(job, cap);
+        }
+        client(self.pid, self.t0)?;
+        let mut job = new_job()?;
+        job.pid = self.pid;
+        set_cap(&job, cap)?;
         self.job = Some(job);
         Ok(())
     }

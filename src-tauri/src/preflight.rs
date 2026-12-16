@@ -1,18 +1,32 @@
 use std::collections::HashSet;
 
 use tauri::State;
+#[cfg(windows)]
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 use crate::App;
 use crate::error::{AppError, Result};
 use crate::instances::metrics;
+#[cfg(windows)]
 use crate::launcher::client::reg_key_exists;
 use crate::model::{AccountStatus, Check, CheckId, CheckLevel, InstanceState};
 
+#[cfg(windows)]
 const REBOOT_KEYS: [&str; 2] = [
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
 ];
+
+fn reboot_pending() -> bool {
+    #[cfg(windows)]
+    {
+        REBOOT_KEYS.iter().any(|k| reg_key_exists(HKEY_LOCAL_MACHINE, k))
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new("/var/run/reboot-required").exists()
+    }
+}
 
 #[tauri::command]
 pub async fn preflight(s: State<'_, App>) -> Result<Vec<Check>> {
@@ -21,7 +35,7 @@ pub async fn preflight(s: State<'_, App>) -> Result<Vec<Check>> {
     }
     let check = |id, level| Check { id, level, detail: None, count: None };
     let mut out = Vec::new();
-    let restart = tauri::async_runtime::spawn_blocking(|| REBOOT_KEYS.iter().any(|k| reg_key_exists(HKEY_LOCAL_MACHINE, k)))
+    let restart = tauri::async_runtime::spawn_blocking(reboot_pending)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     if restart {

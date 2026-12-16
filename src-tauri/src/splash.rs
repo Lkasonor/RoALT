@@ -1,16 +1,22 @@
 use std::sync::Mutex;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Instant;
+use std::time::Duration;
 
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use tauri_plugin_window_state::{StateFlags, WindowExt};
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
 const SPLASH: (f64, f64) = (440.0, 300.0);
 pub const DEFAULT: (f64, f64) = (1280.0, 800.0);
 pub const MIN: (f64, f64) = (960.0, 600.0);
+#[cfg(windows)]
 const GROW: Duration = Duration::from_millis(550);
+#[cfg(windows)]
 const FRAME: Duration = Duration::from_millis(16);
 const FALLBACK: Duration = Duration::from_secs(10);
 
@@ -84,6 +90,7 @@ fn area(m: &tauri::Monitor) -> Rect {
     Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 }
 }
 
+#[cfg(any(windows, test))]
 fn lerp(a: Rect, b: Rect, t: f64) -> Rect {
     let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
     let m = |p: i32, q: i32| p + (f64::from(q - p) * e).round() as i32;
@@ -99,28 +106,41 @@ fn grow(app: &AppHandle, fallback: bool) {
         log::warn!("splash: main window missing at grow");
         return;
     };
-    let from = match (w.outer_position(), w.outer_size()) {
-        (Ok(p), Ok(s)) => Rect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 },
-        (p, s) => {
-            log::debug!("splash: window rect unreadable ({:?}, {:?})", p.err(), s.err());
-            target.rect
-        }
-    };
-    // Tauri's HWND comes from its own `windows` version.
-    let hwnd = w.hwnd().map(|h| HWND(h.0 as _)).inspect_err(|e| log::debug!("splash: no hwnd: {e}"));
-    if let Ok(hwnd) = hwnd {
-        let start = Instant::now();
-        loop {
-            let t = (start.elapsed().as_secs_f64() / GROW.as_secs_f64()).min(1.0);
-            let r = lerp(from, target.rect, t);
-            // SAFETY: moves and sizes our own top-level window.
-            let _ = unsafe { SetWindowPos(hwnd, None, r.x, r.y, r.w, r.h, SWP_NOZORDER | SWP_NOACTIVATE) };
-            if t >= 1.0 {
-                break;
+    #[cfg(windows)]
+    {
+        let from = match (w.outer_position(), w.outer_size()) {
+            (Ok(p), Ok(s)) => Rect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 },
+            (p, s) => {
+                log::debug!("splash: window rect unreadable ({:?}, {:?})", p.err(), s.err());
+                target.rect
             }
-            sleep(FRAME);
+        };
+        // Tauri's HWND comes from its own `windows` version.
+        let hwnd = w.hwnd().map(|h| HWND(h.0 as _)).inspect_err(|e| log::debug!("splash: no hwnd: {e}"));
+        if let Ok(hwnd) = hwnd {
+            let start = Instant::now();
+            loop {
+                let t = (start.elapsed().as_secs_f64() / GROW.as_secs_f64()).min(1.0);
+                let r = lerp(from, target.rect, t);
+                // SAFETY: moves and sizes our own top-level window.
+                let _ = unsafe { SetWindowPos(hwnd, None, r.x, r.y, r.w, r.h, SWP_NOZORDER | SWP_NOACTIVATE) };
+                if t >= 1.0 {
+                    break;
+                }
+                sleep(FRAME);
+            }
+        } else {
+            let r = target.rect;
+            if let Err(e) = w.set_size(PhysicalSize::new(r.w as u32, r.h as u32)) {
+                log::warn!("splash: could not size the window: {e}");
+            }
+            if let Err(e) = w.set_position(PhysicalPosition::new(r.x, r.y)) {
+                log::warn!("splash: could not place the window: {e}");
+            }
         }
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         let r = target.rect;
         if let Err(e) = w.set_size(PhysicalSize::new(r.w as u32, r.h as u32)) {
             log::warn!("splash: could not size the window: {e}");

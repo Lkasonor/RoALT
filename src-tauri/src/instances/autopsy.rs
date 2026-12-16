@@ -1,5 +1,6 @@
 // No exit code: reading it means holding a handle on the client, which Roblox's anti-cheat has flagged.
 
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,6 +15,7 @@ const HANDLER_LINES: usize = 5;
 const MAX_LINE: usize = 300;
 // Roblox's crash handler names the client's log in its first lines.
 const HANDLER_HEAD: u64 = 64 * 1024;
+#[cfg(windows)]
 const CLIENT_EXE: &str = "RobloxPlayerBeta.exe";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +47,7 @@ pub fn report(c: &Ended) -> Verdict {
     let logs = logwatch::logs_dir();
     let died = c.died_after_ms.map_or(c.at - 120_000, |ms| c.started_at + ms - 30_000).max(c.started_at).max(0);
     let dumps = logs.as_deref().map_or_else(Vec::new, |d| dumps_since(d, UNIX_EPOCH + Duration::from_millis(died as u64)));
-    let faults = if c.kind == CrashKind::Disconnect { Vec::new() } else { windows_faults(c) };
+    let faults = if c.kind == CrashKind::Disconnect { Vec::new() } else { faults(c) };
     let found = judge(c, c.log.is_some(), !dumps.is_empty(), !faults.is_empty());
     log::warn!("autopsy {id}: {}", words(found, c));
     let lived = c.died_after_ms.map_or_else(|| "unknown".to_owned(), |ms| format!("{} s", ms / 1000));
@@ -57,7 +59,7 @@ pub fn report(c: &Ended) -> Verdict {
         log::info!("autopsy {id}: crash dump {dump}");
     }
     for fault in &faults {
-        log::info!("autopsy {id}: Windows recorded {fault}");
+        log::info!("autopsy {id}: system recorded {fault}");
     }
     match &c.log {
         Some(path) => log_tail(id, "client log", path, CLIENT_LINES),
@@ -87,7 +89,13 @@ fn words(v: Verdict, c: &Ended) -> String {
     match v {
         Verdict::Hang => "the client stopped responding and was given up on: look at the end of its log for what it was doing".to_owned(),
         Verdict::Disconnect => format!("Roblox disconnected it, reason {:?}: not a crash", c.reason),
-        Verdict::Crashed => "the client itself crashed: see the crash dump and Windows' record below".to_owned(),
+        Verdict::Crashed => {
+            #[cfg(windows)]
+            let text = "the client itself crashed: see the crash dump and Windows' record below";
+            #[cfg(not(windows))]
+            let text = "the client itself crashed: see the crash dump and the end of its log below";
+            text.to_owned()
+        }
         Verdict::NoLog => "it ended before writing a log, with no crash recorded: it didn't get to start properly (look at antivirus, a damaged Roblox install or the client's version)".to_owned(),
         Verdict::Early => "it ended early by itself with no crash recorded: something closed it or it closed itself (look at the end of its log, an update or the anti-cheat)".to_owned(),
         Verdict::Unknown => "it ended with no crash recorded: closed by hand, by another program or by itself (Roblox can't tell RoALT which)".to_owned(),
@@ -130,10 +138,17 @@ fn handler_log(logs: &Path, player_log: &str, since: SystemTime) -> Option<std::
     })
 }
 
-fn windows_faults(c: &Ended) -> Vec<String> {
+#[cfg(windows)]
+fn faults(c: &Ended) -> Vec<String> {
     faults_of(&fault_events((c.uptime_ms + 60_000).max(60_000)), c.pid)
 }
 
+#[cfg(not(windows))]
+fn faults(_c: &Ended) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(windows)]
 fn fault_events(ms: i64) -> String {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let out = std::process::Command::new(Path::new(&root).join(r"System32\wevtutil.exe"))
@@ -154,6 +169,7 @@ fn fault_events(ms: i64) -> String {
     }
 }
 
+#[cfg(windows)]
 fn faults_of(xml: &str, pid: u32) -> Vec<String> {
     let field = |event: &str, name: &str| {
         let open = format!("<Data Name='{name}'>");
@@ -211,6 +227,7 @@ mod tests {
         assert!(words(Verdict::Disconnect, &early).contains("not a crash"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_this_clients_faults_count() {
         let event = |app: &str, pid: &str| {
@@ -223,6 +240,7 @@ mod tests {
         assert!(faults_of("", 1).is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn asks_windows() {

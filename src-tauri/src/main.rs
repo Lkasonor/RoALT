@@ -113,7 +113,18 @@ pub struct Location {
 }
 
 pub fn default_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("RoALT")
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("RoALT")
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("RoALT")
+    }
 }
 
 pub fn data_dir_overridden() -> bool {
@@ -294,6 +305,7 @@ pub fn restrict_file_to_user(file: &Path) {
     restrict_path(file, false);
 }
 
+#[cfg(windows)]
 fn restrict_path(path: &Path, is_dir: bool) {
     use std::os::windows::process::CommandExt;
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
@@ -308,6 +320,15 @@ fn restrict_path(path: &Path, is_dir: bool) {
         Ok(o) if o.status.success() => {}
         Ok(o) => log::warn!("could not restrict {}: icacls exit {:?}", path.display(), o.status.code()),
         Err(e) => log::warn!("could not restrict {}: {e}", path.display()),
+    }
+}
+
+#[cfg(not(windows))]
+fn restrict_path(path: &Path, is_dir: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if is_dir { 0o700 } else { 0o600 };
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+        log::warn!("could not restrict {}: {e}", path.display());
     }
 }
 
@@ -350,40 +371,51 @@ static LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn fatal(message: &str) -> ! {
     use std::io::Write;
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     log::error!("{message}");
+    eprintln!("RoALT fatal error: {message}");
     // Before the log plugin exists `log::error!` goes nowhere, so append the line directly.
     if let Some(dir) = LOG_DIR.get()
         && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("roalt.log"))
     {
         let _ = writeln!(f, "[fatal] {message}");
     }
-    // SAFETY: a plain modal message box with no owner window.
-    unsafe { MessageBoxW(None, &windows::core::HSTRING::from(message), windows::core::w!("RoALT"), MB_ICONERROR | MB_OK) };
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        // SAFETY: a plain modal message box with no owner window.
+        unsafe { MessageBoxW(None, &windows::core::HSTRING::from(message), windows::core::w!("RoALT"), MB_ICONERROR | MB_OK) };
+    }
     std::process::exit(1)
 }
 
 fn fatal_webview2() -> ! {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONERROR, MB_YESNO, MessageBoxW, SW_SHOWNORMAL};
-    let text = tr!(
-        "RoALT couldn't open its window. If this PC was very busy, try starting RoALT again.\n\n\
-         Otherwise, RoALT needs the Microsoft Edge WebView2 Runtime. Open Microsoft's download page in your browser now?"
-    );
-    // SAFETY: plain modal message box; opens Microsoft's WebView2 download link if the user clicks Yes.
-    unsafe {
-        if MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("RoALT"), MB_ICONERROR | MB_YESNO) == IDYES {
-            let _ = ShellExecuteW(
-                None,
-                windows::core::w!("open"),
-                windows::core::w!("https://go.microsoft.com/fwlink/p/?LinkId=2124703"),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            );
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONERROR, MB_YESNO, MessageBoxW, SW_SHOWNORMAL};
+        let text = tr!(
+            "RoALT couldn't open its window. If this PC was very busy, try starting RoALT again.\n\n\
+             Otherwise, RoALT needs the Microsoft Edge WebView2 Runtime. Open Microsoft's download page in your browser now?"
+        );
+        // SAFETY: plain modal message box; opens Microsoft's WebView2 download link if the user clicks Yes.
+        unsafe {
+            if MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("RoALT"), MB_ICONERROR | MB_YESNO) == IDYES {
+                let _ = ShellExecuteW(
+                    None,
+                    windows::core::w!("open"),
+                    windows::core::w!("https://go.microsoft.com/fwlink/p/?LinkId=2124703"),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+            }
         }
+        std::process::exit(1)
     }
-    std::process::exit(1)
+    #[cfg(not(windows))]
+    {
+        fatal("RoALT couldn't open its WebKitGTK window. Make sure libwebkit2gtk-4.1 is installed and a Wayland/X11 display is available.")
+    }
 }
 
 fn panic_hook() {
@@ -404,19 +436,26 @@ fn panic_hook() {
 }
 
 fn set_aside_unreadable(data_dir: &Path) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW};
     let secs = commands::now_secs();
     let aside = data_dir.join(format!("unreadable-{secs}"));
-    let text = tr!(
-        "Windows can't unlock RoALT's database on this account. This happens after a Windows password \
-         reset or reinstall, or with a data folder copied from another PC.\n\nStart with an empty \
-         database? The old files are kept in {path}.",
-        path = aside.display()
-    );
-    // SAFETY: a plain modal message box with no owner window.
-    let answer = unsafe { MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("RoALT"), MB_ICONWARNING | MB_YESNO) };
-    if answer != IDYES {
-        return false;
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW};
+        let text = tr!(
+            "Windows can't unlock RoALT's database on this account. This happens after a Windows password \
+             reset or reinstall, or with a data folder copied from another PC.\n\nStart with an empty \
+             database? The old files are kept in {path}.",
+            path = aside.display()
+        );
+        // SAFETY: a plain modal message box with no owner window.
+        let answer = unsafe { MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("RoALT"), MB_ICONWARNING | MB_YESNO) };
+        if answer != IDYES {
+            return false;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        log::warn!("database unreadable; moving old files aside to {}", aside.display());
     }
     let moved = std::fs::create_dir_all(&aside).and_then(|()| {
         DB_FILES.iter().filter(|f| data_dir.join(f).exists()).try_for_each(|f| std::fs::rename(data_dir.join(f), aside.join(f)))
@@ -1107,11 +1146,14 @@ mod tests {
         assert!(remove_old_db(&new, &tmp.join(r"NEW\.\")));
         assert_eq!(left(&new), DB_FILES.len());
 
-        use std::os::windows::fs::OpenOptionsExt;
-        let held = std::fs::File::options().read(true).share_mode(1).open(old.join(DB_FILE)).unwrap();
-        assert!(!remove_old_db(&new, &old));
-        assert_eq!(left(&old), 1);
-        drop(held);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::File::options().read(true).share_mode(1).open(old.join(DB_FILE)).unwrap();
+            assert!(!remove_old_db(&new, &old));
+            assert_eq!(left(&old), 1);
+            drop(held);
+        }
 
         assert!(remove_old_db(&new, &old));
         assert_eq!(left(&old), 0);

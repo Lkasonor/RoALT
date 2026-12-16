@@ -1236,7 +1236,12 @@ impl Tracker {
                     let dir = logwatch::logs_dir();
                     if dir.is_none() {
                         static ONCE: std::sync::Once = std::sync::Once::new();
-                        ONCE.call_once(|| log::warn!("LOCALAPPDATA not set: Roblox client logs can't be followed"));
+                        ONCE.call_once(|| {
+                            #[cfg(windows)]
+                            log::warn!("LOCALAPPDATA not set: Roblox client logs can't be followed");
+                            #[cfg(not(windows))]
+                            log::warn!("Sober log folder not found: Roblox client logs can't be followed");
+                        });
                     }
                     let moved = s.tracker.poll(dir.as_deref(), &Live, &user_of, crate::commands::now_ms());
                     s.multi.release_if(|| !s.tracker.any_running());
@@ -2645,6 +2650,7 @@ mod tests {
         assert_eq!(state(&t, &id).0, Exited);
     }
 
+    #[cfg(windows)]
     fn old_log(path: &Path, secs: u64) {
         use std::os::windows::fs::FileTimesExt;
         let times = std::fs::FileTimes::new()
@@ -2653,6 +2659,7 @@ mod tests {
         std::fs::File::options().write(true).open(path).unwrap().set_times(times).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn rebinds_after_an_updater_relaunch() {
         let dir = temp_dir();
@@ -2687,6 +2694,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_dead_clients_own_log_is_not_a_relaunch() {
         let dir = temp_dir();
@@ -2781,6 +2789,7 @@ mod tests {
         assert_eq!(pick_client(&procs, None, 90, &[]), None, "no log, no claim");
     }
 
+    #[cfg(windows)]
     #[test]
     fn adopts_bootstrapper_client_by_user_id_when_btid_is_missing_and_startup_is_slow() {
         let dir = temp_dir();

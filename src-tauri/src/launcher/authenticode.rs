@@ -1,19 +1,25 @@
 use std::path::Path;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE};
+#[cfg(windows)]
 use windows::Win32::Security::Cryptography::{CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
+#[cfg(windows)]
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
     WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
     WTD_UI_NONE, WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
     WinVerifyTrust,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::error::{AppError, Result};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const ROBLOX: &str = "Roblox Corporation";
 
+#[cfg(windows)]
 pub fn verify(path: &Path, signer: &str) -> Result<()> {
     let refused = |why: String| AppError::Invalid(tr!("The downloaded installer was not run: {why}.", why = why));
     let (status, name) = trust(path);
@@ -27,6 +33,13 @@ pub fn verify(path: &Path, signer: &str) -> Result<()> {
     }
 }
 
+#[cfg(not(windows))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn verify(_path: &Path, _signer: &str) -> Result<()> {
+    Err(AppError::Invalid(tr!("Windows signature verification isn't available on this platform.")))
+}
+
+#[cfg(windows)]
 fn trust(path: &Path) -> (i32, Option<String>) {
     let wide = HSTRING::from(path.as_os_str());
     let mut file = WINTRUST_FILE_INFO {
@@ -61,6 +74,7 @@ fn trust(path: &Path) -> (i32, Option<String>) {
 
 /// # Safety
 /// `data.hWVTStateData` is the live state of a verify call, not yet closed.
+#[cfg(windows)]
 unsafe fn verified_signer(data: &WINTRUST_DATA) -> Option<String> {
     // SAFETY: see the function's contract; each pointer is checked before it is read.
     unsafe {
@@ -85,6 +99,7 @@ unsafe fn verified_signer(data: &WINTRUST_DATA) -> Option<String> {
 
 /// # Safety
 /// `cert` is a live certificate context.
+#[cfg(windows)]
 unsafe fn name_of(cert: *const CERT_CONTEXT) -> Option<String> {
     // SAFETY: the first call asks for the length (with the NUL), the second writes at most
     // `name.len()` characters.
@@ -102,7 +117,7 @@ unsafe fn name_of(cert: *const CERT_CONTEXT) -> Option<String> {
     name
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use std::path::PathBuf;
 

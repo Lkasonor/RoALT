@@ -1,31 +1,47 @@
 // A new client creates the event `ROBLOX_singletonEvent` and closes the running one. Holding a mutex of
 // exactly that name (no prefix, not owned) before it starts makes that creation fail.
 
+#[cfg(windows)]
 use std::collections::{BTreeSet, HashMap};
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::fs::{File, OpenOptions};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
 use std::path::PathBuf;
+#[cfg(not(windows))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::MutexGuard;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{
     CompareObjectHandles, DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE,
     GENERIC_READ, HANDLE, STATUS_INFO_LENGTH_MISMATCH,
 };
+#[cfg(windows)]
 use windows::Win32::System::Memory::{FILE_MAP_READ, OpenFileMappingW};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, OpenEventW, OpenMutexW, OpenProcess, OpenSemaphoreW, OpenWaitableTimerW, PROCESS_DUP_HANDLE,
     SYNCHRONIZATION_SYNCHRONIZE,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, Owned};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use super::{Transition, process, replaced};
-use crate::error::{AppError, Result};
+#[cfg(windows)]
+use crate::error::AppError;
+use crate::error::Result;
 use crate::model::{InstanceState, MultiHealth, MultiInstanceStatus};
 
 pub const SINGLETON_NAME: &str = "ROBLOX_singletonEvent";
@@ -34,21 +50,32 @@ fn running() -> String {
     tr!("Roblox is already running. Close it (including its tray icon) or take it over so a new launch doesn't replace it.")
 }
 
+#[cfg(windows)]
 fn elevated() -> String {
     tr!("Roblox's lock belongs to a program running as administrator (often Roblox started by a bootstrapper set to run as administrator). Close it, or turn that off.")
 }
 
+#[cfg(windows)]
 const HOLDERS_FOR: Duration = Duration::from_secs(30);
 
+#[cfg(windows)]
 type Holders = std::result::Result<Vec<(u32, String)>, String>;
 
 pub struct Multi {
+    #[cfg(windows)]
     inner: Mutex<Option<Held>>,
-    launches: AtomicUsize,
+    #[cfg(windows)]
     why: Mutex<Option<String>>,
+    #[cfg(windows)]
     holders: Mutex<Option<(Instant, Holders)>>,
+    #[cfg(not(windows))]
+    enabled: AtomicBool,
+    #[cfg(not(windows))]
+    survivors: Mutex<Vec<(u32, u64)>>,
+    launches: AtomicUsize,
 }
 
+#[cfg(windows)]
 struct Held {
     _mutex: Singleton,
     files: Vec<File>,
@@ -63,15 +90,19 @@ impl Drop for Launching<'_> {
     }
 }
 
+#[cfg(windows)]
 struct Singleton {
     _handle: Owned<HANDLE>,
 }
 
 // SAFETY: a kernel handle is valid on any thread; it is only closed on drop, from any thread.
+#[cfg(windows)]
 unsafe impl Send for Singleton {}
 // SAFETY: as above; `&Singleton` gives no access to the handle.
+#[cfg(windows)]
 unsafe impl Sync for Singleton {}
 
+#[cfg(windows)]
 impl Multi {
     pub fn new() -> Multi {
         Multi { inner: Mutex::new(None), launches: AtomicUsize::new(0), why: Mutex::new(None), holders: Mutex::new(None) }
@@ -260,12 +291,90 @@ impl Multi {
     }
 }
 
+#[cfg(not(windows))]
+impl Multi {
+    pub fn new() -> Multi {
+        Multi { enabled: AtomicBool::new(false), survivors: Mutex::new(Vec::new()), launches: AtomicUsize::new(0) }
+    }
+
+    // Sober gives every account its own profile directory, so there is no singleton object to hold.
+    pub fn enable(&self) -> Result<()> {
+        self.enabled.store(true, Ordering::SeqCst);
+        let survivors = process::roblox_processes().iter().map(|p| (p.pid, p.start_time)).collect();
+        *self.survivors.lock().unwrap_or_else(|e| e.into_inner()) = survivors;
+        Ok(())
+    }
+
+    pub fn take_over(&self) -> Result<()> {
+        self.enable()
+    }
+
+    pub fn clear_holders_cache(&self) {}
+
+    pub fn roblox_helper_holders(&self) -> Vec<(u32, Option<u64>)> {
+        Vec::new()
+    }
+
+    pub fn disable(&self) {
+        self.enabled.store(false, Ordering::SeqCst);
+        self.survivors.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn lock_shared(&self) {}
+
+    pub fn release_shared(&self) {}
+
+    pub fn launching(&self, _protect: bool) -> Launching<'_> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        Launching(self)
+    }
+
+    pub fn release_if(&self, _idle: impl FnOnce() -> bool) {}
+
+    pub fn in_flight(&self) -> bool {
+        self.launches.load(Ordering::SeqCst) > 0
+    }
+
+    pub fn adopt(&self, clients: &[(u32, u64)]) {
+        let mut survivors = self.survivors.lock().unwrap_or_else(|e| e.into_inner());
+        survivors.retain(|s| !clients.contains(s));
+    }
+
+    pub fn has_survivors(&self) -> bool {
+        let mut survivors = self.survivors.lock().unwrap_or_else(|e| e.into_inner());
+        survivors.retain(|&(pid, t)| process::start_time(pid) == Some(t));
+        !survivors.is_empty()
+    }
+
+    pub fn status(&self, enabled: bool, protect_shared_login: bool) -> MultiInstanceStatus {
+        let active = self.is_active();
+        let blocked_by: Vec<u32> = if active || !enabled {
+            Vec::new()
+        } else {
+            process::roblox_processes().iter().map(|p| p.pid).collect()
+        };
+        let message = if !enabled || active {
+            None
+        } else if blocked_by.is_empty() {
+            Some(tr!("Multi-instance isn't active yet."))
+        } else {
+            Some(running())
+        };
+        MultiInstanceStatus { enabled, active, protect_shared_login, blocked_by, message }
+    }
+}
+
 impl Default for Multi {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(windows)]
 fn relock(h: &mut Held, paths: &[PathBuf]) {
     if h.files.len() < paths.len() {
         h.files.clear();
@@ -273,6 +382,7 @@ fn relock(h: &mut Held, paths: &[PathBuf]) {
     }
 }
 
+#[cfg(windows)]
 fn survivors_alive(h: &mut Held) -> bool {
     h.survivors.retain(|&(pid, t)| process::start_time(pid) == Some(t));
     !h.survivors.is_empty()
@@ -282,6 +392,7 @@ fn survivors_alive(h: &mut Held) -> bool {
 // type holds the name; a semaphore, timer or file mapping blocks Roblox's CreateEventW like a mutex, an Event
 // is Roblox's (Windows reports this before checking access, so also an elevated one's). ERROR_ACCESS_DENIED:
 // its creator runs as administrator.
+#[cfg(windows)]
 fn create_mutex(name: &str) -> Result<Singleton> {
     let hname = HSTRING::from(name);
     // SAFETY: CreateMutexW and Open*W only read the name; on success the handle is ours to close.
@@ -316,6 +427,7 @@ fn create_mutex(name: &str) -> Result<Singleton> {
     Ok(Singleton { _handle: unsafe { Owned::new(h) } })
 }
 
+#[cfg(windows)]
 fn open_blocking_non_event(name: &HSTRING) -> Option<HANDLE> {
     // SAFETY: each Open*W only reads `name`; on success the returned handle is ours to close.
     unsafe {
@@ -326,15 +438,20 @@ fn open_blocking_non_event(name: &HSTRING) -> Option<HANDLE> {
     }
 }
 
+#[cfg(windows)]
 fn still_running() -> String {
     tr!("Roblox's lock is still there after the take-over (a client may have just started). Close Roblox instead.")
 }
 
 // SystemExtendedHandleInformation, ObjectNameInformation, ObjectTypeInformation.
+#[cfg(windows)]
 const SYSTEM_EXTENDED_HANDLE_INFORMATION: u32 = 64;
+#[cfg(windows)]
 const OBJECT_NAME_INFORMATION: u32 = 1;
+#[cfg(windows)]
 const OBJECT_TYPE_INFORMATION: u32 = 2;
 
+#[cfg(windows)]
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtQuerySystemInformation(class: u32, info: *mut c_void, len: u32, ret_len: *mut u32) -> i32;
@@ -342,6 +459,7 @@ unsafe extern "system" {
 }
 
 // SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX.
+#[cfg(windows)]
 #[repr(C)]
 #[allow(dead_code)]
 struct HandleEntry {
@@ -356,6 +474,7 @@ struct HandleEntry {
 }
 
 // UNICODE_STRING (heads OBJECT_NAME_INFORMATION and OBJECT_TYPE_INFORMATION).
+#[cfg(windows)]
 #[repr(C)]
 #[allow(dead_code)]
 pub(super) struct UnicodeString {
@@ -365,6 +484,7 @@ pub(super) struct UnicodeString {
 }
 
 // `object` reads 0 where Windows hides kernel addresses from callers without admin rights (Windows 11 24H2).
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 struct Handle {
     pid: u32,
@@ -373,6 +493,7 @@ struct Handle {
     type_index: u16,
 }
 
+#[cfg(windows)]
 fn handle_table() -> Result<Vec<Handle>> {
     let mut size = 1usize << 20;
     loop {
@@ -412,6 +533,7 @@ fn handle_table() -> Result<Vec<Handle>> {
 }
 
 // Only events and mutants are asked their name: asking a pipe or file can hang.
+#[cfg(windows)]
 fn close_in(pid: u32, table: &[Handle], suffix: &str) -> Result<usize> {
     // SAFETY: opens the process with the one right DuplicateHandle needs; closed on drop.
     let proc = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }
@@ -450,6 +572,7 @@ fn close_in(pid: u32, table: &[Handle], suffix: &str) -> Result<usize> {
     Ok(closed)
 }
 
+#[cfg(windows)]
 fn dup(proc: HANDLE, value: usize) -> Option<Owned<HANDLE>> {
     let mut copy = HANDLE::default();
     // SAFETY: `proc` has PROCESS_DUP_HANDLE; a closed `value` just fails; the copy is ours, closed on drop.
@@ -458,6 +581,7 @@ fn dup(proc: HANDLE, value: usize) -> Option<Owned<HANDLE>> {
     Some(unsafe { Owned::new(copy) })
 }
 
+#[cfg(windows)]
 fn find_holders(name: &str) -> Holders {
     let hname = HSTRING::from(name);
     // SAFETY: OpenEventW only reads the name; the handle is ours, closed on drop.
@@ -497,6 +621,7 @@ fn find_holders(name: &str) -> Holders {
     Ok(pids.into_iter().map(|pid| (pid, process::exe_name(pid).unwrap_or_else(|| tr!("process {pid}", pid = pid)))).collect())
 }
 
+#[cfg(windows)]
 fn holding(table: &[Handle], mine: Handle, ours: HANDLE, by_address: bool) -> BTreeSet<u32> {
     let others = table.iter().filter(|h| !(h.pid == mine.pid && h.value == mine.value));
     if by_address {
@@ -520,6 +645,7 @@ fn holding(table: &[Handle], mine: Handle, ours: HANDLE, by_address: bool) -> BT
     pids
 }
 
+#[cfg(windows)]
 fn object_string(h: HANDLE, class: u32) -> Option<String> {
     let mut buf = vec![0u64; 512];
     let mut len = 0u32;
@@ -539,6 +665,7 @@ fn object_string(h: HANDLE, class: u32) -> Option<String> {
 }
 
 // OPEN_ALWAYS through std: `write` lets it create the file, `access_mode` keeps it read-only, nothing is truncated.
+#[cfg(windows)]
 fn lock_files(paths: &[PathBuf]) -> Vec<File> {
     paths
         .iter()
@@ -557,6 +684,7 @@ fn lock_files(paths: &[PathBuf]) -> Vec<File> {
         .collect()
 }
 
+#[cfg(windows)]
 fn shared_files() -> Vec<PathBuf> {
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         log::warn!("LOCALAPPDATA not set: shared Roblox login files not locked");
@@ -664,20 +792,25 @@ pub fn note(app: &AppHandle, moved: &[Transition]) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    #[cfg(windows)]
     use windows::Win32::System::Threading::{CreateEventW, CreateSemaphoreW, CreateWaitableTimerW};
 
     use super::*;
 
+    #[cfg(windows)]
     fn test_name() -> String {
         format!("RoALT_test_singleton_{}", uuid::Uuid::new_v4())
     }
 
+    #[cfg(windows)]
     fn event(name: &str) -> windows::core::Result<Owned<HANDLE>> {
         // SAFETY: CreateEventW only reads the name; the handle is closed on drop.
         unsafe { CreateEventW(None, false, false, &HSTRING::from(name)).map(|h| Owned::new(h)) }
     }
 
+    #[cfg(windows)]
     #[test]
     fn holds_and_releases_the_name() {
         let name = test_name();
@@ -696,6 +829,7 @@ mod tests {
         event(&name).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn an_existing_event_means_roblox_runs() {
         let name = test_name();
@@ -706,6 +840,7 @@ mod tests {
         assert!(!m.is_active());
     }
 
+    #[cfg(windows)]
     #[test]
     fn an_existing_semaphore_or_timer_counts_as_held() {
         let sem_name = test_name();
@@ -731,6 +866,7 @@ mod tests {
         event(&timer_name).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn empty_holders_lookup_is_not_cached() {
         let name = test_name();
@@ -741,6 +877,7 @@ mod tests {
         assert_eq!(found.iter().map(|h| h.0).collect::<Vec<_>>(), [std::process::id()]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn says_why_the_lock_was_not_taken() {
         let name = test_name();
@@ -754,6 +891,7 @@ mod tests {
         m.disable();
     }
 
+    #[cfg(windows)]
     #[test]
     fn finds_who_holds_the_event() {
         let name = test_name();
@@ -788,6 +926,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn take_over_closes_the_event_in_its_owner_only() {
         let (name, other) = (test_name(), test_name());
@@ -805,6 +944,7 @@ mod tests {
         assert!(matches!(err, AppError::Invalid(ref s) if *s == still_running()), "{err}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn survivors_count_only_while_they_run() {
         let m = Multi::new();
@@ -827,6 +967,7 @@ mod tests {
         m.disable();
     }
 
+    #[cfg(windows)]
     #[test]
     fn locks_shared_files_while_held_and_creates_missing_ones() {
         let dir = std::env::temp_dir().join(format!("roalt-test-{}", uuid::Uuid::new_v4()));
@@ -878,6 +1019,25 @@ mod tests {
         File::open(&file).unwrap();
         other.disable();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn enables_immediately_and_reports_healthy() {
+        let m = Multi::new();
+        assert!(!m.is_active());
+        m.enable().unwrap();
+        assert!(m.is_active());
+        let s = m.status(true, true);
+        assert!(s.enabled && s.active && s.protect_shared_login && s.blocked_by.is_empty() && s.message.is_none());
+        let launch = m.launching(true);
+        assert!(m.in_flight());
+        drop(launch);
+        assert!(!m.in_flight());
+        m.disable();
+        assert!(!m.is_active());
+        let off = m.status(false, false);
+        assert!(!off.enabled && !off.active && off.message.is_none());
     }
 
     fn rec(version: &str, ok: u32, replaced: u32, last_ok: bool, at: i64) -> BuildRec {

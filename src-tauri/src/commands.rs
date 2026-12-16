@@ -1674,6 +1674,7 @@ fn shutdown_secs(at_ms: Option<i64>, in_secs: Option<u32>, now_ms: i64) -> Resul
     Ok(secs as u32)
 }
 
+#[cfg(windows)]
 fn shutdown_exe(args: &[&str]) -> Result<(i32, String)> {
     use std::os::windows::process::CommandExt;
     let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
@@ -1682,6 +1683,25 @@ fn shutdown_exe(args: &[&str]) -> Result<(i32, String)> {
     let code = out.status.code().unwrap_or(-1);
     if code != 0 {
         log::warn!("shutdown.exe {} exited {code}: {}", args.join(" "), text.chars().take(300).collect::<String>());
+    }
+    Ok((code, text))
+}
+
+#[cfg(not(windows))]
+fn shutdown_exe(args: &[&str]) -> Result<(i32, String)> {
+    let linux_args: Vec<String> = match args {
+        ["/a"] => vec!["-c".to_owned()],
+        ["/s", "/t", secs] => {
+            let mins = secs.parse::<u64>().unwrap_or(60).div_ceil(60).max(1);
+            vec!["-h".to_owned(), format!("+{mins}")]
+        }
+        _ => return Ok((1, "unsupported shutdown arguments".to_owned())),
+    };
+    let out = std::process::Command::new("shutdown").args(&linux_args).output()?;
+    let text = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let code = out.status.code().unwrap_or(-1);
+    if code != 0 {
+        log::warn!("shutdown {} exited {code}: {}", linux_args.join(" "), text.chars().take(300).collect::<String>());
     }
     Ok((code, text))
 }
@@ -2750,14 +2770,21 @@ pub async fn instance_thumbnail(s: State<'_, App>, id: String, max_w: u32, known
 /// Live previews would get Windows' yellow capture frame.
 #[tauri::command]
 pub fn instance_thumbs(app: AppHandle, s: State<'_, App>, places: Vec<crate::instances::thumbs::ThumbPlace>) -> Result<()> {
-    let w = app.get_webview_window("main").ok_or(AppError::NotFound)?;
-    // Tauri's HWND comes from its own `windows` version.
-    let dest = windows::Win32::Foundation::HWND(w.hwnd()?.0 as _);
-    let window_of = |id: &str| {
-        let pid = client_pid(&s, id).ok().flatten()?;
-        crate::instances::process::main_window(pid).filter(|&(_, minimized)| !minimized).map(|(h, _)| h)
-    };
-    crate::instances::thumbs::place(dest, w.scale_factor()?, &places, window_of);
+    #[cfg(windows)]
+    {
+        let w = app.get_webview_window("main").ok_or(AppError::NotFound)?;
+        // Tauri's HWND comes from its own `windows` version.
+        let dest = windows::Win32::Foundation::HWND(w.hwnd()?.0 as _);
+        let window_of = |id: &str| {
+            let pid = client_pid(&s, id).ok().flatten()?;
+            crate::instances::process::main_window(pid).filter(|&(_, minimized)| !minimized).map(|(h, _)| h)
+        };
+        crate::instances::thumbs::place(dest, w.scale_factor()?, &places, window_of);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, s, places);
+    }
     Ok(())
 }
 
@@ -3259,16 +3286,26 @@ async fn close_roblox(s: &App, force: bool, keep_closing: bool) -> Result<MultiI
 }
 
 fn diagnostics_sources(s: &App) -> Result<crate::diagnostics::Sources> {
-    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    let reg = |value| crate::launcher::client::reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", Some(value)).unwrap_or_default();
+    #[cfg(windows)]
+    let os_desc = {
+        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+        let reg = |value| crate::launcher::client::reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", Some(value)).unwrap_or_default();
+        format!("{} {} (build {})", reg("ProductName"), reg("DisplayVersion"), reg("CurrentBuildNumber"))
+    };
+    #[cfg(not(windows))]
+    let os_desc = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|txt| {
+            txt.lines()
+                .find_map(|l| l.strip_prefix("PRETTY_NAME="))
+                .map(|v| v.trim_matches('"').to_owned())
+        })
+        .unwrap_or_else(|| std::env::consts::OS.to_owned());
     let v = s.db.settings()?;
     let multi = s.multi.status(v.multi_instance, v.protect_shared_login);
     let head = format!(
-        "RoALT {} on {} {} (build {})\nMulti-instance: {}, lock held: {}{}\nPerformance: {}\n",
+        "RoALT {} on {os_desc}\nMulti-instance: {}, lock held: {}{}\nPerformance: {}\n",
         env!("CARGO_PKG_VERSION"),
-        reg("ProductName"),
-        reg("DisplayVersion"),
-        reg("CurrentBuildNumber"),
         v.multi_instance,
         multi.active,
         multi.message.map(|m| format!(" ({m}; blocked by {:?})", multi.blocked_by)).unwrap_or_default(),
@@ -4231,9 +4268,22 @@ pub fn insight_dismiss(s: State<'_, App>, key: String) -> Result<()> {
 #[tauri::command]
 pub async fn performance_specs(app: AppHandle) -> Result<crate::performance::Specs> {
     blocking(move || {
-        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
         let s = app.state::<App>();
-        let cpu = crate::launcher::client::reg_string(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", Some("ProcessorNameString")).unwrap_or_default();
+        #[cfg(windows)]
+        let cpu = {
+            use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+            crate::launcher::client::reg_string(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", Some("ProcessorNameString")).unwrap_or_default()
+        };
+        #[cfg(not(windows))]
+        let cpu = std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|txt| {
+                txt.lines()
+                    .find_map(|l| l.strip_prefix("model name"))
+                    .and_then(|l| l.split_once(':'))
+                    .map(|(_, v)| v.trim().to_owned())
+            })
+            .unwrap_or_default();
         let threads = cores();
         let all = s.metrics.sample(&s.tracker.clients());
         let system = s.metrics.system().ok_or_else(|| AppError::Internal("memory status unreadable".into()))?;

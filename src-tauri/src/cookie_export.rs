@@ -38,10 +38,24 @@ pub(crate) fn stamp((y, mo, d, h, mi, s): (u16, u16, u16, u16, u16, u16)) -> Str
     format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
+#[cfg(windows)]
 pub(crate) fn local_now() -> (u16, u16, u16, u16, u16, u16) {
     // SAFETY: GetLocalTime only fills the SYSTEMTIME it returns.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn local_now() -> (u16, u16, u16, u16, u16, u16) {
+    let dt = time::OffsetDateTime::now_utc();
+    (
+        dt.year() as u16,
+        u8::from(dt.month()) as u16,
+        dt.day() as u16,
+        dt.hour() as u16,
+        dt.minute() as u16,
+        dt.second() as u16,
+    )
 }
 
 fn is_export(path: &Path) -> bool {

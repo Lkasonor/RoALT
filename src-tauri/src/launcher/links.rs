@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
+#[cfg(windows)]
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+#[cfg(windows)]
 use windows::core::HSTRING;
 
 use super::{client, client_settings, update};
@@ -13,6 +15,7 @@ use crate::model::{LaunchInfo, LaunchTarget, LauncherKind, RobloxLauncher};
 use crate::vault::Secret;
 
 const SCHEMES: [&str; 2] = ["roblox-player", "roblox"];
+#[cfg(windows)]
 const BEFORE: &str = "RoALTBefore";
 const HOLD: &str = "roblox_links";
 
@@ -64,6 +67,7 @@ pub fn set(s: &App, path: &str) -> Result<LauncherKind> {
     Ok(pick.kind)
 }
 
+#[cfg(windows)]
 fn command(kind: LauncherKind, exe: &Path) -> String {
     let exe = exe.display();
     match kind {
@@ -73,6 +77,7 @@ fn command(kind: LauncherKind, exe: &Path) -> String {
     }
 }
 
+#[cfg(windows)]
 fn write(kind: LauncherKind, exe: &Path) -> Result<()> {
     let command = command(kind, exe);
     for scheme in SCHEMES {
@@ -91,6 +96,49 @@ fn write(kind: LauncherKind, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn desktop_exec(kind: LauncherKind, exe: &Path) -> String {
+    let path = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    match kind {
+        LauncherKind::Roblox => format!("\"{path}\" %u"),
+        LauncherKind::Bootstrapper => format!("\"{path}\" -player %u"),
+        LauncherKind::Roalt => format!("\"{path}\" \"%u\""),
+    }
+}
+
+#[cfg(not(windows))]
+fn write(kind: LauncherKind, exe: &Path) -> Result<()> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    let apps = data.join("applications");
+    std::fs::create_dir_all(&apps).map_err(|e| AppError::Internal(tr!("Could not change which program opens Roblox links: {why}", why = e)))?;
+    let desktop = apps.join("roalt-roblox.desktop");
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=RoALT Roblox Link Handler\nNoDisplay=true\nTerminal=false\nMimeType=x-scheme-handler/roblox-player;x-scheme-handler/roblox;\nExec={}\n",
+        desktop_exec(kind, exe)
+    );
+    std::fs::write(&desktop, entry).map_err(|e| AppError::Internal(tr!("Could not change which program opens Roblox links: {why}", why = e)))?;
+    for scheme in SCHEMES {
+        let handler = format!("x-scheme-handler/{scheme}");
+        match std::process::Command::new("xdg-mime")
+            .args(["default", "roalt-roblox.desktop", handler.as_str()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => log::warn!("xdg-mime didn't register the {} handler (exit {status:?}); wrote {}", scheme, desktop.display()),
+            Err(e) => log::warn!("couldn't run xdg-mime to register the {} handler: {e}; wrote {}", scheme, desktop.display()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn reg_set(key: &str, name: Option<&str>, value: &str) -> Result<()> {
     let (key, name) = (HSTRING::from(key), name.map(HSTRING::from));
     let data: Vec<u16> = value.encode_utf16().chain([0]).collect();
@@ -257,13 +305,22 @@ mod tests {
 
     #[test]
     fn commands_for_each_launcher() {
-        let exe = Path::new(r"C:\X\a.exe");
-        assert_eq!(command(LauncherKind::Roblox, exe), r#""C:\X\a.exe" %1"#);
-        assert_eq!(command(LauncherKind::Bootstrapper, exe), r#""C:\X\a.exe" -player "%1""#);
-        assert_eq!(command(LauncherKind::Roalt, exe), r#""C:\X\a.exe" "%1""#);
-        assert_eq!(kind_of(Path::new(r"C:\P\RoALT\RoALT.exe")), LauncherKind::Roalt);
-        assert_eq!(kind_of(Path::new(r"C:\R\Versions\v\RobloxPlayerBeta.exe")), LauncherKind::Roblox);
-        assert_eq!(kind_of(Path::new(r"C:\B\Bloxstrap.exe")), LauncherKind::Bootstrapper);
+        #[cfg(windows)]
+        {
+            let exe = Path::new(r"C:\X\a.exe");
+            assert_eq!(command(LauncherKind::Roblox, exe), r#""C:\X\a.exe" %1"#);
+            assert_eq!(command(LauncherKind::Bootstrapper, exe), r#""C:\X\a.exe" -player "%1""#);
+            assert_eq!(command(LauncherKind::Roalt, exe), r#""C:\X\a.exe" "%1""#);
+        }
+        assert_eq!(kind_of(Path::new("C:/P/RoALT/RoALT.exe")), LauncherKind::Roalt);
+        assert_eq!(kind_of(Path::new("C:/R/Versions/v/RobloxPlayerBeta.exe")), LauncherKind::Roblox);
+        assert_eq!(kind_of(Path::new("C:/B/Bloxstrap.exe")), LauncherKind::Bootstrapper);
+        #[cfg(not(windows))]
+        {
+            assert_eq!(kind_of(Path::new("/usr/bin/roalt")), LauncherKind::Roalt);
+            assert_eq!(kind_of(Path::new("/usr/bin/sober")), LauncherKind::Roblox);
+            assert_eq!(desktop_exec(LauncherKind::Roalt, Path::new("/opt/RoALT/roalt")), "\"/opt/RoALT/roalt\" \"%u\"");
+        }
     }
 
     #[test]
@@ -297,6 +354,7 @@ mod tests {
         assert_eq!(launch_link(&format!("{LAUNCH_PREFIX}{}", "a".repeat(8192))), None, "too long");
     }
 
+    #[cfg(windows)]
     #[test]
     fn writes_a_value_in_a_new_key() {
         use windows::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW};

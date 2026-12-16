@@ -58,6 +58,7 @@ fn flags_of(r: &RenderFlags) -> Vec<(&'static str, &'static str)> {
     f
 }
 
+#[cfg(any(windows, test))]
 fn merge(text: Option<&str>, set: &[(&str, &str)]) -> Option<String> {
     let mut flags: Map<String, Value> = match text.map(str::trim) {
         None | Some("") => Map::new(),
@@ -70,6 +71,27 @@ fn merge(text: Option<&str>, set: &[(&str, &str)]) -> Option<String> {
         flags.insert((*k).into(), (*v).into());
     }
     serde_json::to_string_pretty(&flags).ok()
+}
+
+#[cfg(not(windows))]
+fn merge_sober(text: Option<&str>, set: &[(&str, &str)]) -> Option<String> {
+    let mut config: Map<String, Value> = match text.map(str::trim) {
+        None | Some("") => Map::new(),
+        Some(t) => serde_json::from_str(t).ok()?,
+    };
+    let mut flags: Map<String, Value> = match config.remove("fflags") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(flags)) => flags,
+        Some(_) => return None,
+    };
+    for (k, v) in set {
+        if MODES.contains(k) {
+            flags.retain(|k, _| !MODES.contains(&k.as_str()));
+        }
+        flags.insert((*k).into(), (*v).into());
+    }
+    config.insert("fflags".into(), Value::Object(flags));
+    serde_json::to_string_pretty(&config).ok()
 }
 
 pub fn launch_set<'a>(lighter: Option<&RenderFlags>, custom: &'a BTreeMap<String, String>) -> Vec<(&'a str, &'a str)> {
@@ -111,10 +133,22 @@ fn write(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     done
 }
 
+#[cfg(windows)]
 const SAVED: &str = "ClientAppSettings.json.roalt-before";
 
+fn saved_path(file: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        file.with_file_name(SAVED)
+    }
+    #[cfg(not(windows))]
+    {
+        file.with_file_name("config.json.roalt-before")
+    }
+}
+
 fn put_back_at(file: &Path) -> bool {
-    let saved = file.with_file_name(SAVED);
+    let saved = saved_path(file);
     let Ok(kept) = std::fs::read(&saved) else { return true };
     let done = match kept.split_first() {
         Some((b'1', bytes)) => write(file, bytes),
@@ -140,18 +174,28 @@ impl Undo {
 }
 
 pub fn restore() {
-    for dir in super::client::versions_dirs() {
-        for build in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let _ = put_back_at(&build.path().join("ClientSettings").join("ClientAppSettings.json"));
+    #[cfg(windows)]
+    {
+        for dir in super::client::versions_dirs() {
+            for build in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let _ = put_back_at(&build.path().join("ClientSettings").join("ClientAppSettings.json"));
+            }
+        }
+        if let Ok(exe) = super::client::find()
+            && let Some(dir) = exe.path.parent()
+        {
+            let _ = put_back_at(&dir.join("ClientSettings").join("ClientAppSettings.json"));
         }
     }
-    if let Ok(exe) = super::client::find()
-        && let Some(dir) = exe.path.parent()
+    #[cfg(not(windows))]
     {
-        let _ = put_back_at(&dir.join("ClientSettings").join("ClientAppSettings.json"));
+        if let Some(file) = super::client_settings::sober_config() {
+            let _ = put_back_at(&file);
+        }
     }
 }
 
+#[cfg(windows)]
 pub fn apply(exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
     let file = exe.parent()?.join("ClientSettings").join("ClientAppSettings.json");
     if !put_back_at(&file) {
@@ -170,7 +214,49 @@ pub fn apply(exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
         log::warn!("FFlags skipped: {} isn't a JSON object", file.display());
         return None;
     };
-    let saved = file.with_file_name(SAVED);
+    let saved = saved_path(&file);
+    let kept = match &before {
+        Some(bytes) => [b"1", bytes.as_slice()].concat(),
+        None => b"0".to_vec(),
+    };
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&saved, kept))
+        .and_then(|()| write(&file, text.as_bytes()));
+    match written {
+        Ok(()) => Some(Undo { file }),
+        Err(e) => {
+            log::warn!("FFlags not written to {}: {e}", file.display());
+            let _ = std::fs::remove_file(&saved);
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply(_exe: &Path, set: &[(&str, &str)]) -> Option<Undo> {
+    let Some(file) = super::client_settings::sober_config() else {
+        log::warn!("FFlags skipped: Sober's config.json wasn't found");
+        return None;
+    };
+    if !put_back_at(&file) {
+        log::warn!("FFlags skipped: the user's own {} couldn't be put back", file.display());
+        return None;
+    }
+    let before = match retry(|| std::fs::read(&file)) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => {
+            log::warn!("FFlags skipped: can't read {}: {e}", file.display());
+            return None;
+        }
+    };
+    let Some(text) = merge_sober(before.as_deref().map(String::from_utf8_lossy).as_deref(), set) else {
+        log::warn!("FFlags skipped: {} isn't a Sober config JSON object", file.display());
+        return None;
+    };
+    let saved = saved_path(&file);
     let kept = match &before {
         Some(bytes) => [b"1", bytes.as_slice()].concat(),
         None => b"0".to_vec(),
@@ -261,6 +347,7 @@ mod tests {
         assert!(check(&many).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn puts_the_file_back_exactly() {
         let dir = std::env::temp_dir().join(format!("roalt-test-flags-{}", std::process::id()));
@@ -305,5 +392,21 @@ mod tests {
         assert!(apply(&exe, &r).is_none());
         assert_eq!(std::fs::read(&file).unwrap(), b"oops");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn merges_into_sobers_fflags_object() {
+        let set = flags_of(&RenderFlags::default());
+        let v: Value = serde_json::from_str(&merge_sober(None, &set).unwrap()).unwrap();
+        assert_eq!(v["fflags"]["DFIntTextureQualityOverride"], "0");
+        let own = r#"{"wine": {"version": "9"}, "fflags": {"FFlagDebugGraphicsPreferD3D11": "True", "DFIntTextureQualityOverride": "3"}}"#;
+        let v: Value = serde_json::from_str(&merge_sober(Some(own), &set).unwrap()).unwrap();
+        assert_eq!(v["wine"]["version"], "9", "other Sober settings stay");
+        assert_eq!(v["fflags"]["FFlagDebugGraphicsPreferD3D11"], "True", "the user's own flag stays");
+        assert_eq!(v["fflags"]["DFIntTextureQualityOverride"], "0");
+        assert_eq!(merge_sober(Some("[1, 2]"), &set), None);
+        assert_eq!(merge_sober(Some(r#"{"fflags": 1}"#), &set), None);
+        assert_eq!(merge_sober(Some("not json"), &set), None);
     }
 }

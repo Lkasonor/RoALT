@@ -54,8 +54,78 @@ fn client_initiated(line: &str) -> bool {
         || msg.split(|c: char| !c.is_ascii_digit()).any(|n| n == "285" || n == "273")
 }
 
+#[cfg(windows)]
 pub fn logs_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Roblox").join("logs"))
+}
+
+#[cfg(not(windows))]
+fn push_unique(dirs: &mut Vec<PathBuf>, path: PathBuf) {
+    if !dirs.contains(&path) {
+        dirs.push(path);
+    }
+}
+
+#[cfg(not(windows))]
+fn linux_log_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        push_unique(&mut dirs, home.join(".var/app/org.vinegarhq.Sober/data/sober/appData/logs"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        let xdg = PathBuf::from(xdg);
+        push_unique(&mut dirs, xdg.join("sober/appData/logs"));
+        push_unique(&mut dirs, xdg.join("Sober/appData/logs"));
+    }
+    let mut roots = Vec::new();
+    if let Some(d) = std::env::var_os("ROALT_DATA_DIR") {
+        push_unique(&mut roots, PathBuf::from(d));
+    }
+    push_unique(&mut roots, crate::default_dir());
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        let xdg = PathBuf::from(xdg);
+        push_unique(&mut roots, xdg.clone());
+        push_unique(&mut roots, xdg.join("RoALT"));
+    }
+    for root in roots {
+        let profiles = root.join("sober-profiles");
+        let Ok(entries) = std::fs::read_dir(&profiles) else { continue };
+        let mut logs: Vec<PathBuf> =
+            entries.flatten().filter_map(|e| Some(e.path().join("logs"))).filter(|p| p.is_dir()).collect();
+        logs.sort();
+        for dir in logs {
+            push_unique(&mut dirs, dir);
+        }
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+pub fn logs_dir() -> Option<PathBuf> {
+    let dirs = linux_log_dirs();
+    dirs.iter().find(|d| d.is_dir()).cloned().or_else(|| dirs.into_iter().next())
+}
+
+#[cfg(windows)]
+fn scan_dirs(dir: &Path) -> Vec<PathBuf> {
+    vec![dir.to_path_buf()]
+}
+
+#[cfg(not(windows))]
+fn scan_dirs(dir: &Path) -> Vec<PathBuf> {
+    let all = linux_log_dirs();
+    if all.iter().any(|d| d == dir) { all } else { vec![dir.to_path_buf()] }
+}
+
+#[cfg(windows)]
+fn created_time(m: &std::fs::Metadata) -> Option<SystemTime> {
+    m.created().ok()
+}
+
+#[cfg(not(windows))]
+fn created_time(m: &std::fs::Metadata) -> Option<SystemTime> {
+    m.created().ok().or_else(|| m.modified().ok())
 }
 
 pub fn find_log(dir: &Path, browser_tracker_id: i64, since: SystemTime) -> Option<PathBuf> {
@@ -69,22 +139,22 @@ pub struct PlayerLog {
 }
 
 pub fn player_logs(dir: &Path) -> Vec<PlayerLog> {
-    let Ok(entries) = std::fs::read_dir(dir).inspect_err(|e| {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        if e.kind() != std::io::ErrorKind::NotFound {
-            ONCE.call_once(|| log::warn!("Roblox logs folder unreadable: {e}"));
-        }
-    }) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(|e| e.ok())
-        .filter(is_player_log)
-        .filter_map(|e| {
+    let mut out = Vec::new();
+    for d in scan_dirs(dir) {
+        let Ok(entries) = std::fs::read_dir(&d).inspect_err(|e| {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            if e.kind() != std::io::ErrorKind::NotFound {
+                ONCE.call_once(|| log::warn!("Roblox logs folder unreadable: {e}"));
+            }
+        }) else {
+            continue;
+        };
+        out.extend(entries.filter_map(|e| e.ok()).filter(is_player_log).filter_map(|e| {
             let m = e.metadata().ok()?;
-            Some(PlayerLog { path: e.path(), modified: m.modified().ok()?, created: m.created().ok() })
-        })
-        .collect()
+            Some(PlayerLog { path: e.path(), modified: m.modified().ok()?, created: created_time(&m) })
+        }));
+    }
+    out
 }
 
 fn newest_since<'a>(logs: &'a [PlayerLog], since: SystemTime, exclude: &[PathBuf]) -> impl Iterator<Item = &'a PathBuf> {
@@ -139,14 +209,19 @@ fn is_player_log(e: &std::fs::DirEntry) -> bool {
 }
 
 pub fn log_started_at(dir: &Path, start: u64, skew: u64) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter(is_player_log)
-        .filter_map(|e| Some((e.metadata().ok()?.created().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs().abs_diff(start), e.path())))
-        .filter(|&(d, _)| d <= skew)
-        .min_by_key(|&(d, _)| d)
-        .map(|(_, p)| p)
+    let mut best: Option<(u64, PathBuf)> = None;
+    for d in scan_dirs(dir) {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten().filter(is_player_log) {
+            let Some(created) = e.metadata().ok().as_ref().and_then(created_time) else { continue };
+            let Ok(age) = created.duration_since(UNIX_EPOCH) else { continue };
+            let dist = age.as_secs().abs_diff(start);
+            if dist <= skew && best.as_ref().is_none_or(|(best_dist, _)| dist < *best_dist) {
+                best = Some((dist, e.path()));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 const CLEAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -162,16 +237,16 @@ pub fn stale(files: Vec<(PathBuf, u64, SystemTime)>, now: SystemTime, keep: &[Pa
 }
 
 pub fn clean(dir: &Path, keep: &[PathBuf]) -> crate::model::LogsCleaned {
-    let files = std::fs::read_dir(dir)
-        .inspect_err(|e| log::warn!("could not read the Roblox logs folder to clean it: {e}"))
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
+    let mut files = Vec::new();
+    for d in scan_dirs(dir) {
+        let Ok(entries) = std::fs::read_dir(&d).inspect_err(|e| log::warn!("could not read the Roblox logs folder to clean it: {e}")) else {
+            continue;
+        };
+        files.extend(entries.flatten().filter_map(|e| {
             let m = e.metadata().ok().filter(|m| m.is_file())?;
             Some((e.path(), m.len(), m.modified().ok()?))
-        })
-        .collect();
+        }));
+    }
     let mut done = crate::model::LogsCleaned::default();
     let mut failed = 0;
     for (path, len) in stale(files, SystemTime::now(), keep) {
@@ -365,10 +440,16 @@ fn is_guid(s: &str) -> bool {
     s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
+#[cfg(windows)]
 fn open_shared(path: &Path) -> std::io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: Roblox keeps writing (and may delete) the file.
     std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2 | 0x4).open(path)
+}
+
+#[cfg(not(windows))]
+fn open_shared(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().read(true).open(path)
 }
 
 #[cfg(test)]
@@ -659,11 +740,19 @@ mod tests {
         assert_eq!(find_log(&dir, BTID, since), Some(older));
         let newer = write("0.743.0.7431134_20261023T220011Z_Player_44444_last.log", BTID, Duration::from_secs(2));
         assert_eq!(find_log(&dir, BTID, since), Some(newer.clone()));
-        use std::os::windows::fs::FileTimesExt;
-        let earlier = write("0.743.0.7431134_20261023T200000Z_Player_55555_last.log", BTID, Duration::ZERO);
-        let created = std::fs::FileTimes::new().set_created(now - Duration::from_secs(600));
-        File::options().write(true).open(&earlier).unwrap().set_times(created).unwrap();
-        assert_eq!(find_log(&dir, BTID, since), Some(newer));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt;
+            let earlier = write("0.743.0.7431134_20261023T200000Z_Player_55555_last.log", BTID, Duration::ZERO);
+            let created = std::fs::FileTimes::new().set_created(now - Duration::from_secs(600));
+            File::options().write(true).open(&earlier).unwrap().set_times(created).unwrap();
+            assert_eq!(find_log(&dir, BTID, since), Some(newer));
+        }
+        #[cfg(not(windows))]
+        {
+            let _earlier = write("0.743.0.7431134_20261023T200000Z_Player_55555_last.log", BTID, Duration::from_secs(600));
+            assert_eq!(find_log(&dir, BTID, since), Some(newer));
+        }
         assert!(find_log(&dir, BTID + 1, now + Duration::from_secs(3)).is_some());
         assert_eq!(find_log(&dir.join("missing"), BTID, since), None);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -698,6 +787,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn finds_the_log_by_start_time() {
         use std::os::windows::fs::FileTimesExt;

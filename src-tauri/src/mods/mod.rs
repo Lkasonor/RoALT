@@ -24,13 +24,21 @@ pub fn is_ours(path: &Path) -> bool {
 }
 
 fn inside(path: &Path, dir: &Path) -> bool {
-    let (p, d) = (path.to_string_lossy().to_lowercase().replace('/', "\\"), dir.to_string_lossy().to_lowercase().replace('/', "\\"));
-    let d = d.trim_end_matches('\\');
-    p == d || p.strip_prefix(d).is_some_and(|rest| rest.starts_with('\\'))
+    #[cfg(windows)]
+    {
+        let (p, d) = (path.to_string_lossy().to_lowercase().replace('/', "\\"), dir.to_string_lossy().to_lowercase().replace('/', "\\"));
+        let d = d.trim_end_matches('\\');
+        p == d || p.strip_prefix(d).is_some_and(|rest| rest.starts_with('\\'))
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(dir)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     #[test]
     fn inside() {
         use std::path::Path;
@@ -38,5 +46,16 @@ mod tests {
         assert!(super::inside(Path::new(r"c:\users\A\appdata\local\roalt\MODS\runtime\x\RobloxPlayerBeta.exe"), d));
         assert!(!super::inside(Path::new(r"C:\Users\a\AppData\Local\RoALT\mods-old\x.exe"), d));
         assert!(!super::inside(Path::new(r"C:\Users\a\AppData\Local\Roblox\Versions\v\RobloxPlayerBeta.exe"), d));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn inside() {
+        use std::path::Path;
+        let d = Path::new("/home/a/.local/share/RoALT/mods");
+        assert!(super::inside(Path::new("/home/a/.local/share/RoALT/mods/runtime/x/RobloxPlayerBeta.exe"), d));
+        assert!(super::inside(Path::new("/home/a/.local/share/RoALT/mods"), d));
+        assert!(!super::inside(Path::new("/home/a/.local/share/RoALT/mods-old/x.exe"), d));
+        assert!(!super::inside(Path::new("/home/a/.local/share/Roblox/Versions/v/RobloxPlayerBeta.exe"), d));
     }
 }

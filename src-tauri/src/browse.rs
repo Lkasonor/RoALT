@@ -36,6 +36,7 @@ pub fn set_lock(on: bool) {
     LOCK.store(on, Ordering::Relaxed);
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Spend {
     Free,
@@ -52,6 +53,7 @@ fn money_page(url: &Url) -> bool {
         || (matches!(host.as_str(), "www.roblox.com" | "roblox.com") && (under("/upgrades") || under("/premium") || under("/robux")))
 }
 
+#[cfg(any(windows, test))]
 fn spend_of(method: &str, url: &Url, body: Option<&[u8]>, me: i64) -> Option<Spend> {
     use serde_json::Value;
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
@@ -97,6 +99,7 @@ fn spend_of(method: &str, url: &Url, body: Option<&[u8]>, me: i64) -> Option<Spe
     Some(if price == Some(0) { Spend::Free } else { Spend::Robux })
 }
 
+#[cfg(any(windows, test))]
 fn signs_out(method: &str, url: &Url) -> bool {
     method.eq_ignore_ascii_case("POST")
         && url.host_str().is_some_and(|h| h.eq_ignore_ascii_case("auth.roblox.com"))
@@ -229,6 +232,7 @@ pub fn window_shown(app: &AppHandle, shown: bool) {
 #[tauri::command]
 pub fn browse_nav(app: AppHandle, action: BrowseNav) -> Result<()> {
     let Some(wv) = app.get_webview(LABEL) else { return Ok(()) };
+    #[cfg(windows)]
     wv.with_webview(move |pv| {
         // SAFETY: main thread (with_webview), live controller.
         let r = unsafe {
@@ -242,6 +246,15 @@ pub fn browse_nav(app: AppHandle, action: BrowseNav) -> Result<()> {
             log::debug!("Browse: {action:?} failed: {e}");
         }
     })?;
+    #[cfg(not(windows))]
+    {
+        let js = match action {
+            BrowseNav::Back => "history.back()",
+            BrowseNav::Forward => "history.forward()",
+            BrowseNav::Reload => "location.reload()",
+        };
+        let _ = wv.eval(js);
+    }
     Ok(())
 }
 
@@ -304,6 +317,10 @@ fn create(app: &AppHandle, data_dir: &Path, account_id: i64, user_id: i64, cooki
         .devtools(cfg!(debug_assertions))
         .general_autofill_enabled(false)
         .on_navigation(move |url| {
+            if url.scheme().eq_ignore_ascii_case("roblox-player") {
+                play(&refused, account_id, url.as_str());
+                return false;
+            }
             let why = if webview::creating(url) {
                 Some(BrowseBlocked::Create)
             } else if LOCK.load(Ordering::Relaxed) && money_page(url) {
@@ -354,6 +371,7 @@ fn create(app: &AppHandle, data_dir: &Path, account_id: i64, user_id: i64, cooki
 }
 
 /// Top-frame `roblox-player:` links show in NavigationStarting, others only in LaunchingExternalUriScheme (WebView2 1.0.1518+).
+#[cfg(windows)]
 fn watch_play(wv: &Webview, app: AppHandle, account_id: i64) -> Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_18;
     use webview2_com::{LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler, take_pwstr};
@@ -393,7 +411,13 @@ fn watch_play(wv: &Webview, app: AppHandle, account_id: i64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn watch_play(_wv: &Webview, _app: AppHandle, _account_id: i64) -> Result<()> {
+    Ok(())
+}
+
 /// Roblox changes pages in place: only WebView2's SourceChanged says so.
+#[cfg(windows)]
 fn watch_page(wv: &Webview, app: AppHandle, account_id: i64) -> Result<()> {
     use webview2_com::{SourceChangedEventHandler, take_pwstr};
     use windows::core::PWSTR;
@@ -425,6 +449,12 @@ fn watch_page(wv: &Webview, app: AppHandle, account_id: i64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn watch_page(_wv: &Webview, _app: AppHandle, _account_id: i64) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
 fn guard_purchases(wv: &Webview, app: AppHandle, me: i64) -> Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2};
     use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
@@ -478,8 +508,14 @@ fn guard_purchases(wv: &Webview, app: AppHandle, me: i64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn guard_purchases(_wv: &Webview, _app: AppHandle, _me: i64) -> Result<()> {
+    Ok(())
+}
+
 /// # Safety
 /// A live stream, on the thread WebView2 handed it out on.
+#[cfg(windows)]
 unsafe fn read_stream(s: &windows::Win32::System::Com::IStream) -> Vec<u8> {
     use windows::Win32::System::Com::STREAM_SEEK_SET;
     let mut out = Vec::new();

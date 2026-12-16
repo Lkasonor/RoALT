@@ -262,8 +262,15 @@ pub fn files_in(dir: &Path, max: usize) -> Result<Vec<String>> {
 }
 
 fn is_reparse(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 pub fn still_ok(dir: &Path, rel: &str) -> bool {

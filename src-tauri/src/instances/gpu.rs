@@ -1,18 +1,8 @@
 // English counter names work on any Windows language. Utilization is a rate: it has values from the second collection on.
+// On Linux the adapter is read from DRM sysfs and `lspci`; per-process GPU counters aren't available.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
-
-use windows::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
-    PdhGetFormattedCounterArrayW, PdhOpenQueryW,
-};
-use windows::core::{PCWSTR, w};
-
-use crate::model::GpuAdapter;
-
-const OK: u32 = 0;
-const MB: f64 = 1024.0 * 1024.0;
+use std::time::Duration;
 
 fn pid_of(instance: &str) -> Option<u32> {
     instance.strip_prefix("pid_")?.split('_').next()?.parse().ok()
@@ -23,10 +13,6 @@ fn luid_of(instance: &str) -> Option<u64> {
     let mut half = || u32::from_str_radix(parts.next()?.strip_prefix("0x")?, 16).ok();
     let (high, low) = (half()?, half()?);
     Some(u64::from(high) << 32 | u64::from(low))
-}
-
-fn luid_key(l: windows::Win32::Foundation::LUID) -> u64 {
-    u64::from(l.HighPart.cast_unsigned()) << 32 | u64::from(l.LowPart)
 }
 
 fn by_pid<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> HashMap<u32, f64> {
@@ -91,6 +77,26 @@ pub struct Usage {
     pub mem_mb: Option<HashMap<u32, f64>>,
     pub adapters: Option<HashMap<u64, AdapterUse>>,
     pub collect: Duration,
+}
+
+#[cfg(windows)]
+mod windows {
+use std::time::Instant;
+
+use windows::Win32::System::Performance::{
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+};
+use windows::core::{PCWSTR, w};
+
+use super::{Usage, busiest_engine, by_adapter, by_pid};
+use crate::model::GpuAdapter;
+
+const OK: u32 = 0;
+const MB: f64 = 1024.0 * 1024.0;
+
+pub(super) fn luid_key(l: windows::Win32::Foundation::LUID) -> u64 {
+    u64::from(l.HighPart.cast_unsigned()) << 32 | u64::from(l.LowPart)
 }
 
 pub struct Gpu {
@@ -237,6 +243,125 @@ fn values<T>(counter: PDH_HCOUNTER, f: impl FnOnce(&mut dyn Iterator<Item = (&st
     }
     Some(f(&mut named.iter().map(|(n, v)| (n.as_str(), *v))))
 }
+}
+
+#[cfg(windows)]
+pub use windows::{Gpu, adapter, pair};
+
+#[cfg(not(windows))]
+mod linux {
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    use super::Usage;
+    use crate::model::GpuAdapter;
+
+    const MB: f64 = 1024.0 * 1024.0;
+
+    pub struct Gpu;
+
+    impl Gpu {
+        pub fn open() -> Option<Gpu> {
+            log::debug!("GPU use per client isn't available on Linux (no per-process counters)");
+            None
+        }
+
+        pub fn read(&self) -> Usage {
+            Usage { collect: Duration::ZERO, ..Usage::default() }
+        }
+    }
+
+    fn read_hex(path: &Path) -> Option<u32> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let text = raw.trim();
+        let text = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+        u32::from_str_radix(text, 16).ok()
+    }
+
+    fn read_num(path: &Path) -> Option<u64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    fn lspci_gpus() -> Vec<(String, String)> {
+        let Ok(out) = Command::new("lspci").arg("-D").stdin(Stdio::null()).stderr(Stdio::null()).output() else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (bdf, rest) = line.split_once(' ')?;
+                if !(rest.contains("VGA compatible controller") || rest.contains("3D controller") || rest.contains("Display controller")) {
+                    return None;
+                }
+                let (_class, name) = rest.split_once(':')?;
+                let name = name.split(" (rev ").next().unwrap_or(name).trim();
+                (!name.is_empty()).then(|| (bdf.to_ascii_lowercase(), name.to_owned()))
+            })
+            .collect()
+    }
+
+    fn vendor_name(vendor: u32, device: u32) -> String {
+        match vendor {
+            0x8086 => "Intel Graphics".to_owned(),
+            0x1002 => "AMD Radeon Graphics".to_owned(),
+            0x10de => "NVIDIA Graphics".to_owned(),
+            0x1af4 => "Virtio GPU".to_owned(),
+            _ => format!("GPU {vendor:04x}:{device:04x}"),
+        }
+    }
+
+    pub fn adapter() -> Option<(String, f64)> {
+        let names = lspci_gpus();
+        let mut cards: Vec<std::path::PathBuf> = std::fs::read_dir("/sys/class/drm")
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.strip_prefix("card").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+                })
+            })
+            .collect();
+        cards.sort();
+        let mut best: Option<(String, f64)> = None;
+        for card in cards {
+            let device = card.join("device");
+            let vendor = read_hex(&device.join("vendor")).unwrap_or(0);
+            let dev = read_hex(&device.join("device")).unwrap_or(0);
+            if vendor == 0 && dev == 0 {
+                continue;
+            }
+            let bdf = std::fs::canonicalize(&device)
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+                .unwrap_or_default();
+            let name = names
+                .iter()
+                .find(|(b, _)| *b == bdf)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| vendor_name(vendor, dev));
+            let vram_mb = read_num(&device.join("mem_info_vram_total")).unwrap_or(0) as f64 / MB;
+            if best.as_ref().is_none_or(|(_, b)| vram_mb > *b) {
+                best = Some((name, vram_mb));
+            }
+        }
+        if best.is_none() {
+            best = names.into_iter().next().map(|(_, name)| (name, 0.0));
+        }
+        best
+    }
+
+    pub fn pair() -> Option<&'static [GpuAdapter; 2]> {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub use linux::{Gpu, adapter, pair};
 
 #[cfg(test)]
 mod tests {
@@ -301,8 +426,11 @@ mod tests {
         assert_eq!(luid_of("luid_0x0_0xff_phys_0_eng_0"), Some(0xFF));
         assert_eq!(luid_of("pid_1_phys_0"), None);
         assert_eq!(luid_of("pid_1_luid_0x1"), None);
-        let l = windows::Win32::Foundation::LUID { LowPart: 0x1F00D, HighPart: 2 };
-        assert_eq!(luid_key(l), luid_of("luid_0x00000002_0x0001F00D").unwrap(), "DXGI and PDH name an adapter alike");
+        #[cfg(windows)]
+        {
+            let l = windows::Win32::Foundation::LUID { LowPart: 0x1F00D, HighPart: 2 };
+            assert_eq!(super::windows::luid_key(l), luid_of("luid_0x00000002_0x0001F00D").unwrap(), "DXGI and PDH name an adapter alike");
+        }
     }
 
     #[test]
@@ -313,6 +441,7 @@ mod tests {
         assert!(!name.is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn reads_real_counters() {

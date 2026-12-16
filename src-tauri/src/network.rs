@@ -3,16 +3,21 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(windows)]
 use windows::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
+#[cfg(windows)]
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses,
     GetBestInterface, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
 };
+#[cfg(windows)]
 use windows::Win32::Networking::WinSock::AF_INET;
+#[cfg(windows)]
 use windows::Win32::Networking::NetworkListManager::{
     INetworkListManager, NLM_CONNECTIVITY, NLM_CONNECTIVITY_IPV4_INTERNET, NLM_CONNECTIVITY_IPV6_INTERNET,
     NLM_ENUM_NETWORK_CONNECTED, NLM_NETWORK_CATEGORY, NLM_NETWORK_CATEGORY_PUBLIC, NetworkListManager,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 
 use crate::App;
@@ -41,16 +46,19 @@ impl Network {
     }
 }
 
+#[cfg(windows)]
 struct Seen {
     category: NLM_NETWORK_CATEGORY,
     connectivity: NLM_CONNECTIVITY,
 }
 
+#[cfg(windows)]
 fn public_of(nets: &[Seen]) -> bool {
     let internet = NLM_CONNECTIVITY_IPV4_INTERNET.0 | NLM_CONNECTIVITY_IPV6_INTERNET.0;
     nets.iter().any(|n| n.category == NLM_NETWORK_CATEGORY_PUBLIC && n.connectivity.0 & internet != 0)
 }
 
+#[cfg(windows)]
 pub fn scan() -> NetworkStatus {
     // COM as multithreaded on the main thread breaks the window's OleInitialize (RPC_E_CHANGED_MODE).
     let read = std::thread::spawn(networks).join().unwrap_or_else(|_| {
@@ -66,6 +74,12 @@ pub fn scan() -> NetworkStatus {
     }
 }
 
+#[cfg(not(windows))]
+pub fn scan() -> NetworkStatus {
+    NetworkStatus { public: false }
+}
+
+#[cfg(windows)]
 fn networks() -> windows::core::Result<Vec<Seen>> {
     // SAFETY: COM on this thread (S_FALSE is fine too); its objects are released on drop.
     unsafe {
@@ -141,16 +155,38 @@ fn enforce(app: &AppHandle, why: &str) {
     log::info!("public network: launches blocked{}", if lock { ", vault locked" } else { "" });
 }
 
+#[cfg(windows)]
 const VPN_WORDS: [&str; 6] = ["vpn", "tap-", "wintun", "wireguard", "nordlynx", "tunnel"];
 
 // PPPoE broadband dials as PPP too, so PPP is left out.
+#[cfg(windows)]
 fn vpn_like(if_type: u32, description: &str) -> bool {
     let description = description.to_lowercase();
     matches!(if_type, IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL) || VPN_WORDS.iter().any(|w| description.contains(w))
 }
 
+#[cfg(windows)]
 pub fn vpn_on() -> bool {
     let on = internet_adapter().is_some_and(|(if_type, description)| vpn_like(if_type, &description));
+    if on {
+        log::info!("network: a VPN seems to carry internet traffic");
+    }
+    on
+}
+
+#[cfg(not(windows))]
+pub fn vpn_on() -> bool {
+    let Ok(routes) = std::fs::read_to_string("/proc/net/route") else { return false };
+    let on = routes.lines().skip(1).any(|line| {
+        let mut cols = line.split_whitespace();
+        let (Some(iface), Some(dest)) = (cols.next(), cols.next()) else { return false };
+        dest == "00000000" && {
+            let lower = iface.to_ascii_lowercase();
+            ["tun", "tap", "wg", "nordlynx", "tailscale", "proton", "mullvad", "vpn"]
+                .iter()
+                .any(|p| lower.starts_with(p) || lower.contains("vpn"))
+        }
+    });
     if on {
         log::info!("network: a VPN seems to carry internet traffic");
     }
@@ -165,6 +201,7 @@ pub fn with_vpn_hint(why: String) -> String {
     if vpn_on() { format!("{why} {}", vpn_hint()) } else { why }
 }
 
+#[cfg(windows)]
 fn internet_adapter() -> Option<(u32, String)> {
     let mut index = 0;
     // SAFETY: a route lookup into a local u32.
@@ -199,7 +236,7 @@ fn internet_adapter() -> Option<(u32, String)> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use windows::Win32::Networking::NetworkListManager::{

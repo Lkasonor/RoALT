@@ -1,17 +1,7 @@
 // DWM draws a thumbnail over everything in RoALT's window: the page leaves out any a dialog, menu or the view's edge would cut.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-
 use serde::Deserialize;
 use ts_rs::TS;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
-    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
-};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsWindow, IsWindowVisible};
 
 #[derive(Deserialize, TS, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +14,21 @@ pub struct ThumbPlace {
     pub height: f64,
     pub dim: bool,
 }
+
+#[cfg(windows)]
+mod windows {
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsWindow, IsWindowVisible};
+
+use super::ThumbPlace;
 
 const DIM: u8 = 70;
 
@@ -134,3 +139,22 @@ mod tests {
         assert!(!sane(&at(f64::NAN, 0.0, 10.0, 10.0)) && !sane(&at(0.0, 0.0, 0.5, 10.0)) && !sane(&at(1e9, 0.0, 10.0, 10.0)));
     }
 }
+
+}
+
+#[cfg(windows)]
+pub use windows::place;
+
+#[cfg(not(windows))]
+mod linux {
+    use crate::instances::process::WindowHandle as HWND;
+
+    use super::ThumbPlace;
+
+    pub fn place(dest: HWND, scale: f64, places: &[ThumbPlace], window_of: impl Fn(&str) -> Option<HWND>) {
+        let _ = (dest, scale, places, window_of);
+    }
+}
+
+#[cfg(not(windows))]
+pub use linux::place;

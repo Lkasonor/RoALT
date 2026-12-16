@@ -1,13 +1,19 @@
+#[cfg(windows)]
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult as Outcome, UserConsentVerifier, UserConsentVerifierAvailability,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+#[cfg(windows)]
 use windows::core::{HSTRING, factory};
+#[cfg(windows)]
 use windows_future::IAsyncOperation;
 
 use crate::error::{AppError, Result};
 
+#[cfg(windows)]
 pub async fn windows_hello(window: &tauri::WebviewWindow, message: &str) -> Result<()> {
     // HWND is not Send; its address is.
     let hwnd = window.hwnd()?.0 as isize;
@@ -17,6 +23,14 @@ pub async fn windows_hello(window: &tauri::WebviewWindow, message: &str) -> Resu
         .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
+#[cfg(not(windows))]
+pub async fn windows_hello(_window: &tauri::WebviewWindow, _message: &str) -> Result<()> {
+    Err(AppError::Invalid(tr!(
+        "Windows Hello isn't available on Linux. Set a master password in Settings to reveal, copy, or export cookies."
+    )))
+}
+
+#[cfg(windows)]
 pub async fn hello_available() -> bool {
     tauri::async_runtime::spawn_blocking(|| {
         UserConsentVerifier::CheckAvailabilityAsync()
@@ -31,6 +45,12 @@ pub async fn hello_available() -> bool {
     })
 }
 
+#[cfg(not(windows))]
+pub async fn hello_available() -> bool {
+    false
+}
+
+#[cfg(windows)]
 fn verify(hwnd: HWND, message: &HSTRING) -> Result<()> {
     let available = UserConsentVerifier::CheckAvailabilityAsync().and_then(|op| op.join()).map_err(failed)?;
     if available != UserConsentVerifierAvailability::Available {
@@ -52,6 +72,7 @@ fn verify(hwnd: HWND, message: &HSTRING) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
 fn failed(e: windows::core::Error) -> AppError {
     AppError::Invalid(tr!("Windows Hello failed: {why}", why = e.message()))
 }

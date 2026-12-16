@@ -1,6 +1,8 @@
 // Windows.Graphics.Capture, not PrintWindow with PW_RENDERFULLCONTENT: that made Roblox windows flash white.
 // Before Windows 11 capture draws a yellow frame around the window: the desktop dashboard uses `thumbs` there.
 
+#[cfg(windows)]
+mod windows {
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -27,7 +29,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows::core::{Interface, Result, factory};
 
-use super::window::{Shot, Thumb};
+use crate::instances::window::{Shot, Thumb};
 
 const IDLE: Duration = Duration::from_secs(5);
 const SOON: Duration = Duration::from_millis(15);
@@ -390,7 +392,7 @@ fn copy(gpu: &Gpu, hwnd: HWND, c: &mut Capture, frame: &Direct3D11CaptureFrame) 
     if content.Width <= 0 || content.Height <= 0 {
         return Ok(false);
     }
-    let area = super::window::client_in_frame(hwnd).map_or_else(|| whole(content), |(client, visible)| client_box(visible, client, content));
+    let area = crate::instances::window::client_in_frame(hwnd).map_or_else(|| whole(content), |(client, visible)| client_box(visible, client, content));
     let (w, h) = (area.right - area.left, area.bottom - area.top);
     c.wants.retain(|_, at| at.elapsed() < IDLE);
     let wanted: HashSet<u32> = c.wants.keys().map(|&max_w| level_for(w, max_w)).collect();
@@ -593,3 +595,258 @@ mod tests {
         assert_eq!(level_for(1, 0), 0);
     }
 }
+}
+
+#[cfg(windows)]
+pub use windows::{last, request, unsupported};
+
+#[cfg(not(windows))]
+mod linux {
+    use std::collections::HashMap;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+    use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use crate::instances::process::WindowHandle as HWND;
+    use crate::instances::window::{Shot, Thumb};
+
+    const RETRY: Duration = Duration::from_secs(5);
+
+    struct Request {
+        hwnd: HWND,
+        max_w: u32,
+    }
+
+    #[derive(Default)]
+    struct Pictures {
+        by_request: HashMap<u32, Shot>,
+    }
+
+    impl Pictures {
+        fn put(&mut self, requested: u32, shot: Shot) {
+            self.by_request.insert(requested, shot);
+        }
+
+        fn pick(&self, max_w: Option<u32>, remote: bool) -> Option<&Shot> {
+            let fits = |s: &Shot| max_w.is_none_or(|m| s.thumb.width <= m);
+            if let Some(m) = max_w
+                && let Some(shot) = self.by_request.get(&m)
+                && shot.thumb.width <= m
+            {
+                return Some(shot);
+            }
+            let newest = self.by_request.values().filter(|s| fits(s)).max_by_key(|s| s.seq);
+            if newest.is_some() || !remote { newest.or_else(|| self.by_request.values().max_by_key(|s| s.seq)) } else { None }
+        }
+    }
+
+    static SHOTS: LazyLock<Mutex<HashMap<HWND, Pictures>>> = LazyLock::new(Mutex::default);
+    static FAILED: LazyLock<Mutex<HashMap<HWND, Instant>>> = LazyLock::new(Mutex::default);
+    static NEXT_SEQ: AtomicU32 = AtomicU32::new(1);
+    static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+
+    fn shots() -> MutexGuard<'static, HashMap<HWND, Pictures>> {
+        SHOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn failed() -> MutexGuard<'static, HashMap<HWND, Instant>> {
+        FAILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn tool_ok() -> bool {
+        static OK: LazyLock<bool> = LazyLock::new(|| {
+            let ok = Command::new("import")
+                .arg("--version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok();
+            if !ok {
+                log::info!("live previews: ImageMagick 'import' is not installed; previews unavailable");
+            }
+            ok
+        });
+        if !*OK {
+            UNAVAILABLE.store(true, Ordering::Relaxed);
+        }
+        *OK
+    }
+
+    pub fn request(hwnd: HWND, max_w: u32, _remote: bool) {
+        if UNAVAILABLE.load(Ordering::Relaxed) || hwnd == 0 || !tool_ok() {
+            return;
+        }
+        static WORKER: OnceLock<SyncSender<Request>> = OnceLock::new();
+        let worker = WORKER.get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel(16);
+            if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(move || run(&rx)) {
+                log::warn!("live previews off: {e}");
+                UNAVAILABLE.store(true, Ordering::Relaxed);
+            }
+            tx
+        });
+        match worker.try_send(Request { hwnd, max_w: max_w.clamp(16, 1280) }) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => {
+                static DEAD: std::sync::Once = std::sync::Once::new();
+                DEAD.call_once(|| log::warn!("live previews off: the capture worker is not running"));
+                UNAVAILABLE.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn last(hwnd: HWND, max_w: Option<u32>, remote: bool) -> Option<Shot> {
+        if UNAVAILABLE.load(Ordering::Relaxed) {
+            return None;
+        }
+        shots().get(&hwnd).and_then(|p| p.pick(max_w, remote)).cloned()
+    }
+
+    pub fn unsupported(hwnd: HWND, _remote: bool) -> bool {
+        if UNAVAILABLE.load(Ordering::Relaxed) || hwnd == 0 || !tool_ok() {
+            return true;
+        }
+        failed().get(&hwnd).is_some_and(|at| at.elapsed() < RETRY)
+    }
+
+    fn run(rx: &Receiver<Request>) {
+        while let Ok(first) = rx.recv() {
+            let mut wanted: HashMap<(HWND, u32), Request> = HashMap::new();
+            wanted.insert((first.hwnd, first.max_w), first);
+            while let Ok(r) = rx.try_recv() {
+                wanted.insert((r.hwnd, r.max_w), r);
+            }
+            for (_, req) in wanted {
+                match grab(req.hwnd, req.max_w) {
+                    Some(shot) => {
+                        shots().entry(req.hwnd).or_default().put(req.max_w, shot);
+                        failed().remove(&req.hwnd);
+                    }
+                    None => {
+                        failed().insert(req.hwnd, Instant::now());
+                    }
+                }
+            }
+        }
+    }
+
+    fn grab(hwnd: HWND, max_w: u32) -> Option<Shot> {
+        let window = format!("0x{hwnd:x}");
+        let out = Command::new("import")
+            .arg("-window")
+            .arg(&window)
+            .arg("ppm:-")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            log::debug!("live preview: capture of window {window} failed");
+            return None;
+        }
+        let (width, height, rgba) = parse_ppm(&out.stdout, max_w)?;
+        Some(Shot {
+            thumb: Arc::new(Thumb { width, height, rgba }),
+            seq: NEXT_SEQ.fetch_add(1, Ordering::Relaxed),
+            at: Instant::now(),
+        })
+    }
+
+    fn ppm_token<'a>(data: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+        loop {
+            while *at < data.len() && data[*at].is_ascii_whitespace() {
+                *at += 1;
+            }
+            if *at < data.len() && data[*at] == b'#' {
+                while *at < data.len() && data[*at] != b'\n' {
+                    *at += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let start = *at;
+        while *at < data.len() && !data[*at].is_ascii_whitespace() && data[*at] != b'#' {
+            *at += 1;
+        }
+        (*at > start).then_some(&data[start..*at])
+    }
+
+    fn parse_ppm(data: &[u8], max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let mut at = 0;
+        if ppm_token(data, &mut at)? != b"P6" {
+            return None;
+        }
+        let w: u32 = std::str::from_utf8(ppm_token(data, &mut at)?).ok()?.parse().ok()?;
+        let h: u32 = std::str::from_utf8(ppm_token(data, &mut at)?).ok()?.parse().ok()?;
+        let max: u32 = std::str::from_utf8(ppm_token(data, &mut at)?).ok()?.parse().ok()?;
+        if w == 0 || h == 0 || max != 255 {
+            return None;
+        }
+        if at >= data.len() || !data[at].is_ascii_whitespace() {
+            return None;
+        }
+        at += 1;
+        let pixels = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+        let end = at.checked_add(pixels)?;
+        if data.len() < end {
+            return None;
+        }
+        let rgb = &data[at..end];
+        let target_w = max_w.max(1).min(w);
+        let target_h = u32::try_from(
+            (u64::from(h).saturating_mul(u64::from(target_w)).div_ceil(u64::from(w))).clamp(1, u64::from(h)),
+        )
+        .ok()?;
+        let mut out = Vec::with_capacity((target_w as usize) * (target_h as usize) * 4);
+        for y in 0..target_h {
+            let sy = ((u64::from(y) * u64::from(h)) / u64::from(target_h)) as usize;
+            for x in 0..target_w {
+                let sx = ((u64::from(x) * u64::from(w)) / u64::from(target_w)) as usize;
+                let i = (sy * w as usize + sx) * 3;
+                out.extend_from_slice(&[rgb[i], rgb[i + 1], rgb[i + 2], 255]);
+            }
+        }
+        Some((target_w, target_h, out))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn shot(width: u32, seq: u32) -> Shot {
+            Shot { thumb: Arc::new(Thumb { width, height: 1, rgba: Vec::new() }), seq, at: Instant::now() }
+        }
+
+        #[test]
+        fn parses_ppm_and_shrinks_to_the_width_asked() {
+            let ppm = b"P6\n2 1\n255\n\xff\x00\x00\x00\xff\x00";
+            let (w, h, rgba) = parse_ppm(ppm, 1).unwrap();
+            assert_eq!((w, h), (1, 1));
+            assert_eq!(rgba, [255, 0, 0, 255]);
+            let (w, h, rgba) = parse_ppm(ppm, 640).unwrap();
+            assert_eq!((w, h), (2, 1));
+            assert_eq!(rgba, [255, 0, 0, 255, 0, 255, 0, 255]);
+            assert!(parse_ppm(b"P3\n1 1\n255\n0 0 0", 10).is_none());
+        }
+
+        #[test]
+        fn each_size_keeps_its_own_picture_and_none_is_too_wide() {
+            let mut p = Pictures::default();
+            p.put(480, shot(480, 1));
+            p.put(240, shot(240, 2));
+            assert_eq!(p.pick(Some(480), true).map(|s| s.seq), Some(1));
+            assert_eq!(p.pick(Some(320), true).map(|s| s.seq), Some(2), "the narrow picture fits");
+            assert_eq!(p.pick(Some(640), true).map(|s| s.seq), Some(2), "the newest fitting picture");
+            assert_eq!(p.pick(Some(200), true).map(|s| s.seq), None, "nothing narrow enough for a phone");
+            assert_eq!(p.pick(Some(200), false).map(|s| s.seq), Some(2), "the desktop takes the newest");
+            assert_eq!(p.pick(None, true).map(|s| s.seq), Some(2));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub use linux::{last, request, unsupported};

@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -13,17 +14,21 @@ use reqwest::redirect::Policy;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(windows)]
 use windows::Win32::Security::Cryptography::{
     BCRYPT_ALG_HANDLE, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_FLAGS,
     BCRYPT_KEY_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALG_HANDLE, BCryptHash, BCryptImportKeyPair,
     BCryptOpenAlgorithmProvider, BCryptVerifySignature,
 };
+#[cfg(windows)]
 use windows::core::{Owned, PCWSTR};
 
 use crate::App;
 use crate::error::{AppError, Result};
 use crate::commands::{blocking, lock};
-use crate::launcher::update::{FILE_SHARE_READ, TempDir};
+#[cfg(windows)]
+use crate::launcher::update::FILE_SHARE_READ;
+use crate::launcher::update::TempDir;
 use crate::model::{AppUpdate, CopyCheck, CopyState, Feature};
 
 pub const UPDATE_EVENT: &str = "app://update";
@@ -232,6 +237,7 @@ fn public_key() -> [u8; 64] {
 }
 
 // `sig` is IEEE P1363 r‖s, as CNG takes it; `public` is uncompressed X‖Y.
+#[cfg(windows)]
 fn verify(public: &[u8; 64], data: &[u8], sig: &[u8]) -> bool {
     if sig.len() != 64 {
         return false;
@@ -267,13 +273,28 @@ fn verify(public: &[u8; 64], data: &[u8], sig: &[u8]) -> bool {
     }
 }
 
+#[cfg(not(windows))]
+fn verify(public: &[u8; 64], data: &[u8], sig: &[u8]) -> bool {
+    use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+    let mut sec1 = [0u8; 65];
+    sec1[0] = 0x04;
+    sec1[1..].copy_from_slice(public);
+    let Ok(key) = VerifyingKey::from_sec1_bytes(&sec1) else { return false };
+    let Ok(sig) = Signature::from_slice(sig) else { return false };
+    key.verify(data, &sig).is_ok()
+}
+
 fn signed_prefix(version: &str) -> Vec<u8> {
     format!("RoALT-Setup-{version}.exe\n").into_bytes()
 }
 
 fn write_verified(path: &Path, version: &str, bytes: &[u8], sig: &[u8], key: &[u8; 64]) -> Result<File> {
     File::create_new(path)?.write_all(bytes)?;
-    let mut pinned = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    opts.share_mode(FILE_SHARE_READ);
+    let mut pinned = opts.open(path)?;
     let mut signed = signed_prefix(version);
     signed.reserve(bytes.len());
     pinned.read_to_end(&mut signed)?;

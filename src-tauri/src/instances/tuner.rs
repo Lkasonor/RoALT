@@ -2247,6 +2247,7 @@ fn main_why(timing: bool, pid: u32, hung: bool, loads: bool, in_game_at: Option<
     }
 }
 
+#[cfg(windows)]
 fn on_battery() -> Option<bool> {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut p = SYSTEM_POWER_STATUS::default();
@@ -2257,6 +2258,37 @@ fn on_battery() -> Option<bool> {
         1 => Some(false),
         _ => None,
     }
+}
+
+#[cfg(not(windows))]
+fn on_battery() -> Option<bool> {
+    let dir = std::path::Path::new("/sys/class/power_supply");
+    let entries = std::fs::read_dir(dir).ok()?;
+    let entries: Vec<_> = entries.flatten().map(|e| (e.file_name().to_string_lossy().to_ascii_uppercase(), e.path())).collect();
+    for (name, path) in &entries {
+        if name.starts_with("AC") || name.starts_with("ADP") || name == "ACAD" {
+            let online = std::fs::read_to_string(path.join("online")).ok()?;
+            return match online.trim() {
+                "1" => Some(false),
+                "0" => Some(true),
+                _ => None,
+            };
+        }
+    }
+    for (name, path) in &entries {
+        if !name.starts_with("BAT") {
+            continue;
+        }
+        if let Ok(status) = std::fs::read_to_string(path.join("status")) {
+            match status.trim() {
+                "Discharging" => return Some(true),
+                "Charging" | "Full" | "Not charging" => return Some(false),
+                _ => {}
+            }
+        }
+        return None;
+    }
+    Some(false)
 }
 
 /// What one tick moved: `view` when the Home view should refresh, `costs` when the learned per-alt costs changed, `alerts` to send to Discord and the phone.

@@ -1,3 +1,8 @@
+// Frame timing: Windows reads ETW present events through the DXGI provider. Other platforms compile
+// the same public API as an empty implementation.
+
+#[cfg(windows)]
+mod windows {
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
@@ -15,8 +20,9 @@ use windows::Win32::System::Diagnostics::Etw::{
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
-use super::qos::{Refusals, run_elevated};
+use super::{Block, Fps, Presents, summary};
 use crate::error::{AppError, Result};
+use crate::instances::qos::{Refusals, run_elevated};
 use crate::model::FrameTiming;
 
 const NAME: PCWSTR = w!("RoALT-FrameTiming");
@@ -25,42 +31,8 @@ const PRESENT_START: u16 = 42;
 const KEYWORDS: u64 = 0x8000_0000_0000_0002;
 const PRESENT_TEST: u32 = 1;
 const WINDOW_S: i64 = 20;
-const MIN_FRAMES: usize = 200;
-const HITCH_TIMES: f64 = 2.5;
-const HITCH_MIN_MS: f64 = 50.0;
 const RETRY: Duration = Duration::from_secs(60);
 const PERF_LOG_USERS: &str = "S-1-5-32-559";
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fps {
-    pub avg: f64,
-    pub low: f64,
-}
-
-/// Frame times over one span of presents. Each interval belongs to the span its later present falls in, so spans side by side never share one.
-/// With no interval in the span, the times are 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Block {
-    pub frames: u32,
-    pub avg_ms: f64,
-    pub tail_ms: f64,
-    pub max_ms: f64,
-    pub hitches: u32,
-}
-
-pub struct Presents {
-    stamps: Vec<i64>,
-    now: i64,
-    freq: i64,
-}
-
-impl Presents {
-    /// The span of `len_s` seconds that ends `end_s_ago` seconds before this copy was taken.
-    pub fn block(&self, end_s_ago: i64, len_s: i64) -> Block {
-        let to = self.now - end_s_ago * self.freq;
-        block_of(&self.stamps, to - len_s * self.freq, to, self.freq)
-    }
-}
 
 #[derive(Default)]
 struct Rings {
@@ -196,37 +168,6 @@ fn script(member: &str) -> String {
         "$ErrorActionPreference = 'Stop'; try {{ Add-LocalGroupMember -SID '{PERF_LOG_USERS}' -Member '{member}' }} \
          catch [Microsoft.PowerShell.Commands.MemberExistsException] {{ }}"
     )
-}
-
-fn summary(stamps: &[i64], freq: i64) -> Option<Fps> {
-    let mut ms: Vec<f64> = stamps.windows(2).map(|w| (w[1] - w[0]) as f64 * 1000.0 / freq as f64).collect();
-    if ms.len() < MIN_FRAMES {
-        return None;
-    }
-    let avg = 1000.0 / (ms.iter().sum::<f64>() / ms.len() as f64);
-    let at = (ms.len() * 99).div_ceil(100) - 1;
-    let p99 = *ms.select_nth_unstable_by(at, f64::total_cmp).1;
-    (avg.is_finite() && p99 > 0.0).then(|| Fps { avg, low: 1000.0 / p99 })
-}
-
-fn block_of(stamps: &[i64], from: i64, to: i64, freq: i64) -> Block {
-    let inside = |t: i64| t > from && t <= to;
-    let frames = stamps.iter().filter(|&&t| inside(t)).count() as u32;
-    let mut ms: Vec<f64> = stamps.windows(2).filter(|w| inside(w[1])).map(|w| (w[1] - w[0]) as f64 * 1000.0 / freq as f64).collect();
-    if ms.is_empty() {
-        return Block { frames, ..Block::default() };
-    }
-    ms.sort_unstable_by(f64::total_cmp);
-    let n = ms.len();
-    let tail = if n >= MIN_FRAMES { ms[(n * 99).div_ceil(100) - 1] } else { ms[n.saturating_sub(2)] };
-    let hitch = (HITCH_TIMES * ms[n / 2]).max(HITCH_MIN_MS);
-    Block {
-        frames,
-        avg_ms: ms.iter().sum::<f64>() / n as f64,
-        tail_ms: tail,
-        max_ms: ms[n - 1],
-        hitches: ms.iter().filter(|&&m| m > hitch).count() as u32,
-    }
 }
 
 fn qpc() -> Option<i64> {
@@ -408,6 +349,131 @@ fn tested(e: &EVENT_RECORD) -> bool {
     let flags = unsafe { e.UserData.cast::<u8>().add(pointer).cast::<u32>().read_unaligned() };
     flags & PRESENT_TEST != 0
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_user_names_reach_the_script() {
+        assert_eq!(member("DESKTOP-1", "Jānis Bērziņš").unwrap(), r"DESKTOP-1\Jānis Bērziņš");
+        assert_eq!(member("AzureAD", "first.last_2").unwrap(), r"AzureAD\first.last_2");
+        for (d, u) in [("PC", "o'brien"), ("PC", "a‘b"), ("PC", "a;b"), ("PC", "$x"), ("PC", "a`b"), ("PC", "a\"b"), ("PC", ""), ("", "me"), ("PC", " me"), ("P\\C", "me")] {
+            assert!(matches!(member(d, u), Err(AppError::Invalid(_))), "{d}\\{u}");
+        }
+        let s = script(&member("PC", "me").unwrap());
+        assert!(s.contains(r"Add-LocalGroupMember -SID 'S-1-5-32-559' -Member 'PC\me'"), "{s}");
+        assert!(!s.contains('"'), "it goes inside -Command \"...\"");
+    }
+}
+}
+
+#[cfg(windows)]
+pub use windows::{allow, block, ever_presented, presents, stats, status, stop, sync};
+
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fps {
+    pub avg: f64,
+    pub low: f64,
+}
+
+/// Frame times over one span of presents. Each interval belongs to the span its later present falls in, so spans side by side never share one.
+/// With no interval in the span, the times are 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Block {
+    pub frames: u32,
+    pub avg_ms: f64,
+    pub tail_ms: f64,
+    pub max_ms: f64,
+    pub hitches: u32,
+}
+
+pub struct Presents {
+    stamps: Vec<i64>,
+    now: i64,
+    freq: i64,
+}
+
+impl Presents {
+    /// The span of `len_s` seconds that ends `end_s_ago` seconds before this copy was taken.
+    pub fn block(&self, end_s_ago: i64, len_s: i64) -> Block {
+        let to = self.now - end_s_ago * self.freq;
+        block_of(&self.stamps, to - len_s * self.freq, to, self.freq)
+    }
+}
+
+const MIN_FRAMES: usize = 200;
+const HITCH_TIMES: f64 = 2.5;
+const HITCH_MIN_MS: f64 = 50.0;
+
+fn summary(stamps: &[i64], freq: i64) -> Option<Fps> {
+    let mut ms: Vec<f64> = stamps.windows(2).map(|w| (w[1] - w[0]) as f64 * 1000.0 / freq as f64).collect();
+    if ms.len() < MIN_FRAMES {
+        return None;
+    }
+    let avg = 1000.0 / (ms.iter().sum::<f64>() / ms.len() as f64);
+    let at = (ms.len() * 99).div_ceil(100) - 1;
+    let p99 = *ms.select_nth_unstable_by(at, f64::total_cmp).1;
+    (avg.is_finite() && p99 > 0.0).then(|| Fps { avg, low: 1000.0 / p99 })
+}
+
+fn block_of(stamps: &[i64], from: i64, to: i64, freq: i64) -> Block {
+    let inside = |t: i64| t > from && t <= to;
+    let frames = stamps.iter().filter(|&&t| inside(t)).count() as u32;
+    let mut ms: Vec<f64> = stamps.windows(2).filter(|w| inside(w[1])).map(|w| (w[1] - w[0]) as f64 * 1000.0 / freq as f64).collect();
+    if ms.is_empty() {
+        return Block { frames, ..Block::default() };
+    }
+    ms.sort_unstable_by(f64::total_cmp);
+    let n = ms.len();
+    let tail = if n >= MIN_FRAMES { ms[(n * 99).div_ceil(100) - 1] } else { ms[n.saturating_sub(2)] };
+    let hitch = (HITCH_TIMES * ms[n / 2]).max(HITCH_MIN_MS);
+    Block {
+        frames,
+        avg_ms: ms.iter().sum::<f64>() / n as f64,
+        tail_ms: tail,
+        max_ms: ms[n - 1],
+        hitches: ms.iter().filter(|&&m| m > hitch).count() as u32,
+    }
+}
+
+#[cfg(not(windows))]
+mod linux {
+    use super::{Block, Fps, Presents};
+    use crate::error::{AppError, Result};
+    use crate::model::FrameTiming;
+
+    pub fn sync(_on: bool, _pids: &[u32]) {}
+
+    pub fn stop() {}
+
+    pub fn status() -> FrameTiming {
+        FrameTiming::Failed
+    }
+
+    pub fn stats(_pid: u32) -> Option<Fps> {
+        None
+    }
+
+    pub fn presents(_pid: u32) -> Option<Presents> {
+        None
+    }
+
+    pub fn block(_pid: u32, _end_s_ago: i64, _len_s: i64) -> Option<Block> {
+        None
+    }
+
+    pub fn ever_presented(_pid: u32) -> bool {
+        false
+    }
+
+    pub fn allow() -> Result<()> {
+        Err(AppError::Invalid(tr!("Frame timing isn't available on this platform.")))
+    }
+}
+
+#[cfg(not(windows))]
+pub use linux::{allow, block, ever_presented, presents, stats, status, stop, sync};
 
 #[cfg(test)]
 mod tests {
@@ -529,15 +595,4 @@ mod tests {
         assert_eq!(p.block(6, 1).frames, 0);
     }
 
-    #[test]
-    fn only_plain_user_names_reach_the_script() {
-        assert_eq!(member("DESKTOP-1", "Jānis Bērziņš").unwrap(), r"DESKTOP-1\Jānis Bērziņš");
-        assert_eq!(member("AzureAD", "first.last_2").unwrap(), r"AzureAD\first.last_2");
-        for (d, u) in [("PC", "o'brien"), ("PC", "a‘b"), ("PC", "a;b"), ("PC", "$x"), ("PC", "a`b"), ("PC", "a\"b"), ("PC", ""), ("", "me"), ("PC", " me"), ("P\\C", "me")] {
-            assert!(matches!(member(d, u), Err(AppError::Invalid(_))), "{d}\\{u}");
-        }
-        let s = script(&member("PC", "me").unwrap());
-        assert!(s.contains(r"Add-LocalGroupMember -SID 'S-1-5-32-559' -Member 'PC\me'"), "{s}");
-        assert!(!s.contains('"'), "it goes inside -Command \"...\"");
-    }
 }

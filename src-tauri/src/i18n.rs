@@ -71,6 +71,7 @@ pub fn current() -> &'static str {
     LANGS[CURRENT.load(Ordering::Relaxed) as usize]
 }
 
+#[cfg(windows)]
 fn system_language() -> String {
     use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut buf = [0u16; 85];
@@ -79,6 +80,19 @@ fn system_language() -> String {
         log::debug!("LCIDToLocaleName failed: {}", windows::core::Error::from_thread());
     }
     String::from_utf16_lossy(&buf[..(n.max(1) as usize - 1)])
+}
+
+#[cfg(not(windows))]
+fn system_language() -> String {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.split('.').next().unwrap_or("").trim();
+            if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    "en".to_owned()
 }
 
 fn category(lang: &str, n: u64) -> &'static str {

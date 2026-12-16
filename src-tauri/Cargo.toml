@@ -12,7 +12,8 @@ tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
 # unstable: child webviews (`Window::add_child`).
-tauri = { version = "2.12", default-features = false, features = ["wry", "common-controls-v6", "dynamic-acl", "tray-icon", "unstable"] }
+# x11 and dbus stay off: they pull crates that aren't in Cargo.lock; GTK handles Wayland natively.
+tauri = { version = "2.12", default-features = false, features = ["wry", "dynamic-acl", "tray-icon", "unstable"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
@@ -48,6 +49,8 @@ hex = "0.4"
 jpeg-encoder = { version = "0.6", features = ["simd"] }
 
 [target.'cfg(windows)'.dependencies]
+# Windows-only: common-controls-v6 enables Win32 controls for the tray/menu.
+tauri = { version = "2.12", default-features = false, features = ["common-controls-v6"] }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_System_Console",

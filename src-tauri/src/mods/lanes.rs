@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
+#[cfg(windows)]
 use crate::launcher::client::{delete_value, reg_string, set_string};
 use crate::model::Gpu;
 
+#[cfg(windows)]
 const KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+#[cfg(any(windows, test))]
 const PLAYER: &str = "RobloxPlayerBeta.exe";
 const CHOICES: [Gpu; 2] = [Gpu::PowerSaving, Gpu::HighPerformance];
 
@@ -34,6 +38,7 @@ pub fn dirs() -> Vec<PathBuf> {
     CHOICES.into_iter().filter_map(dir).collect()
 }
 
+#[cfg(windows)]
 pub fn prefer(exe: &Path, gpu: Gpu) {
     let preference = match gpu {
         Gpu::Auto => 0,
@@ -50,6 +55,12 @@ pub fn prefer(exe: &Path, gpu: Gpu) {
     }
 }
 
+#[cfg(not(windows))]
+pub fn prefer(_exe: &Path, _gpu: Gpu) {
+    // GPU preference is Windows' registry; on Linux Sober/Wine manages its own rendering device.
+}
+
+#[cfg(windows)]
 pub fn forget(copy: &Path) {
     if !super::inside(copy, &root()) {
         return;
@@ -59,6 +70,10 @@ pub fn forget(copy: &Path) {
     }
 }
 
+#[cfg(not(windows))]
+pub fn forget(_copy: &Path) {}
+
+#[cfg(windows)]
 fn merged(old: &str, preference: u8) -> String {
     let kept: String = old
         .split(';')
@@ -73,6 +88,7 @@ fn merged(old: &str, preference: u8) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn keeps_windows_own_tokens_and_replaces_only_the_gpu() {
         assert_eq!(merged("", 1), "GpuPreference=1;");

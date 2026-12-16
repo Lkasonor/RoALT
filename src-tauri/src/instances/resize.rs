@@ -1,6 +1,8 @@
 // Roblox holds its window to a minimum size (`WM_GETMINMAXINFO`), and Windows' own sizing and move loops keep
 // to it whatever the style, so those loops must not start: a low-level mouse hook takes the press instead.
 
+#[cfg(windows)]
+mod windows {
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -16,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, UnhookWindowsHookEx, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
 };
 
-use super::window;
+use crate::instances::window;
 
 static CLIENTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 type Drag = (isize, RECT, POINT, Option<isize>);
@@ -207,7 +209,7 @@ fn run_drag() {
     let Some((h, from, grab, edges, moving)) = EDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|d| (d.hwnd, d.from, d.grab, d.edges, d.moving)) else { return };
     let hwnd = HWND(h as *mut _);
     // The press never reached it, so it didn't come to the front by itself.
-    let _ = super::afk::to_front(hwnd);
+    let _ = crate::instances::afk::to_front(hwnd);
     let mut last = from;
     loop {
         let (at, done) = match EDGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -451,7 +453,7 @@ mod tests {
         let mut found = None;
         for _ in 0..120 {
             wait(500);
-            if let Some((h, _)) = super::super::process::main_window(pid) {
+            if let Some((h, _)) = crate::instances::process::main_window(pid) {
                 found = Some(h);
                 break;
             }
@@ -611,3 +613,21 @@ mod tests {
         assert_eq!(size(dragged(R, p(898, 400), p(-500, 400)).unwrap()), (100, 100, 132, 700), "never inside out");
     }
 }
+}
+
+#[cfg(windows)]
+pub use windows::{mark_small, set_clients, start};
+
+#[cfg(not(windows))]
+mod linux {
+    use crate::instances::process::WindowHandle as HWND;
+
+    pub fn mark_small(_hwnd: HWND) {}
+
+    pub fn set_clients(_pids: Vec<u32>) {}
+
+    pub fn start() {}
+}
+
+#[cfg(not(windows))]
+pub use linux::{mark_small, set_clients, start};

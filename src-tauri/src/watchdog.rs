@@ -1,15 +1,22 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HMODULE};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenThread, PROCESS_SYNCHRONIZE, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME, TerminateProcess,
     WaitForSingleObject,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GUITHREADINFO, GetGUIThreadInfo};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 const AFTER_ARG: &str = "--after";
@@ -22,6 +29,7 @@ const TICK: Duration = Duration::from_secs(5);
 const LOG_AFTER: u32 = 6;
 const RESTART_AFTER: u32 = 12;
 
+#[cfg(windows)]
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 static EXITING: AtomicBool = AtomicBool::new(false);
 
@@ -30,6 +38,7 @@ pub fn exiting() {
 }
 
 pub fn spawn(app: AppHandle) {
+    #[cfg(windows)]
     // SAFETY: no arguments.
     MAIN_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     let started = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
@@ -72,6 +81,7 @@ pub fn spawn(app: AppHandle) {
 }
 
 // A menu or a move/size drag runs a modal loop on the main thread, which then pumps only that.
+#[cfg(windows)]
 fn user_holds_it() -> bool {
     let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     // SAFETY: fills a local with cbSize set.
@@ -79,7 +89,13 @@ fn user_holds_it() -> bool {
         && gui.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0 | GUI_INMOVESIZE.0) != 0
 }
 
+#[cfg(not(windows))]
+fn user_holds_it() -> bool {
+    false
+}
+
 // Read on its own thread with a 2 s limit: the unwinder takes a lock the stuck thread could hold.
+#[cfg(windows)]
 fn main_stack() -> String {
     let tid = MAIN_THREAD.load(Ordering::Relaxed);
     let suspended = Arc::new(AtomicBool::new(false));
@@ -106,7 +122,12 @@ fn main_stack() -> String {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(not(windows))]
+fn main_stack() -> String {
+    "(stack unavailable on Linux)".into()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn is_readable_stack_ptr(addr: u64) -> bool {
     use windows::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
@@ -134,7 +155,7 @@ fn is_readable_stack_ptr(addr: u64) -> bool {
 }
 
 // Nothing is allocated while the thread is suspended: it may hold the heap's lock.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn read_stack(tid: u32, suspended: &AtomicBool) -> Vec<u64> {
     use windows::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER};
     // GetThreadContext wants it 16-byte aligned.
@@ -178,11 +199,12 @@ fn read_stack(tid: u32, suspended: &AtomicBool) -> Vec<u64> {
     frames[..n].to_vec()
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(all(windows, not(target_arch = "x86_64")))]
 fn read_stack(_: u32, _: &AtomicBool) -> Vec<u64> {
     Vec::new()
 }
 
+#[cfg(windows)]
 fn module_offset(addr: u64) -> String {
     let mut m = HMODULE::default();
     // SAFETY: looks up the module holding an address without keeping it loaded, into a local buffer.
@@ -250,12 +272,14 @@ fn restart(app: &AppHandle) -> bool {
     }
     remove_tray_icon();
     log::logger().flush();
+    #[cfg(windows)]
     // SAFETY: ends this process. Not `exit`: its DLL clean-up could wait on the stuck thread.
     let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
     std::process::abort()
 }
 
 // A killed process's tray icon stays until the pointer passes over it; the shell knows it by tray-icon's window and an id counted from 1 per process.
+#[cfg(windows)]
 fn remove_tray_icon() {
     use windows::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
@@ -276,14 +300,26 @@ fn remove_tray_icon() {
     }
 }
 
+#[cfg(not(windows))]
+fn remove_tray_icon() {}
+
 pub fn wait_for_previous() {
     let mut args = std::env::args().skip_while(|a| a != AFTER_ARG).skip(1);
     let Some(pid) = args.next().and_then(|p| p.parse::<u32>().ok()) else { return };
+    #[cfg(windows)]
     // SAFETY: waits on a process handle, closed after.
     unsafe {
         if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             WaitForSingleObject(h, 10_000);
             let _ = CloseHandle(h);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while proc_dir.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -292,6 +328,7 @@ pub fn wait_for_previous() {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn reads_a_blocked_threads_stack() {
         let (tid_tx, tid_rx) = std::sync::mpsc::channel();
@@ -326,7 +363,7 @@ mod tests {
         assert_eq!(r4.len(), 3);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn stack_ptr_check_rejects_null_and_unaligned_and_accepts_stack_local() {
         assert!(!is_readable_stack_ptr(0));

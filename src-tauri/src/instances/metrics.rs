@@ -2,15 +2,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{FILETIME, HANDLE};
+#[cfg(windows)]
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2};
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     GetProcessIoCounters, GetProcessTimes, GetSystemTimes, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 
 use super::gpu::{Gpu, Usage};
-use super::process::{descendants, open, start_time, started};
+#[cfg(windows)]
+use super::process::{open, started};
+use super::process::{descendants, start_time};
 use crate::model::{CheckLevel, ClientMetrics, Limits, OwnUsage, SystemUsage};
 
 const CACHE: Duration = Duration::from_millis(1900);
@@ -177,6 +183,7 @@ fn cores() -> f64 {
         .map_or(1, |n| n.get()) as f64
 }
 
+#[cfg(windows)]
 fn cpu_times() -> Option<(u64, u64)> {
     let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
     // SAFETY: three local FILETIMEs to write to.
@@ -186,6 +193,20 @@ fn cpu_times() -> Option<(u64, u64)> {
     Some((ticks(idle), ticks(kernel) + ticks(user)))
 }
 
+#[cfg(not(windows))]
+fn cpu_times() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/stat").inspect_err(|e| log::debug!("metrics: /proc/stat unreadable: {e}")).ok()?;
+    let line = text.lines().find(|line| line.starts_with("cpu "))?;
+    let values: Vec<u64> = line.split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
+    if values.len() < 4 {
+        return None;
+    }
+    let idle = values[3] + values.get(4).copied().unwrap_or(0);
+    let total: u64 = values.iter().take(8).sum();
+    Some((idle, total))
+}
+
+#[cfg(windows)]
 fn memory_status() -> Option<MEMORYSTATUSEX> {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: a local MEMORYSTATUSEX whose dwLength says its size.
@@ -195,9 +216,42 @@ fn memory_status() -> Option<MEMORYSTATUSEX> {
     Some(m)
 }
 
+#[cfg(windows)]
 pub(crate) fn memory() -> Option<(u64, u64)> {
     let m = memory_status()?;
     Some((m.ullTotalPhys.saturating_sub(m.ullAvailPhys), m.ullTotalPhys))
+}
+
+#[cfg(not(windows))]
+struct MemInfo {
+    total_kb: u64,
+    available_kb: u64,
+    committed_kb: u64,
+    limit_kb: u64,
+}
+
+#[cfg(not(windows))]
+fn meminfo() -> Option<MemInfo> {
+    let text = std::fs::read_to_string("/proc/meminfo").inspect_err(|e| log::debug!("metrics: /proc/meminfo unreadable: {e}")).ok()?;
+    let get = |key: &str| {
+        text.lines().find_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            (name == key).then(|| rest.split_whitespace().next()?.parse::<u64>().ok()).flatten()
+        })
+    };
+    let total_kb = get("MemTotal")?;
+    let available_kb = get("MemAvailable").unwrap_or_else(|| get("MemFree").unwrap_or(0) + get("Buffers").unwrap_or(0) + get("Cached").unwrap_or(0));
+    let swap_total_kb = get("SwapTotal").unwrap_or(0);
+    let swap_free_kb = get("SwapFree").unwrap_or(0);
+    let committed_kb = get("Committed_AS").unwrap_or(0);
+    let limit_kb = get("CommitLimit").unwrap_or_else(|| total_kb.saturating_add(swap_total_kb.saturating_sub(swap_free_kb)));
+    Some(MemInfo { total_kb, available_kb, committed_kb, limit_kb })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn memory() -> Option<(u64, u64)> {
+    let m = meminfo()?;
+    Some((m.total_kb.saturating_sub(m.available_kb) * 1024, m.total_kb * 1024))
 }
 
 pub(crate) struct Pressure {
@@ -206,6 +260,7 @@ pub(crate) struct Pressure {
     pub avail_mb: u64,
 }
 
+#[cfg(windows)]
 pub(crate) fn pressure() -> Option<Pressure> {
     let m = memory_status()?;
     Some(Pressure {
@@ -213,6 +268,12 @@ pub(crate) fn pressure() -> Option<Pressure> {
         limit_mb: m.ullTotalPageFile >> 20,
         avail_mb: m.ullAvailPhys >> 20,
     })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pressure() -> Option<Pressure> {
+    let m = meminfo()?;
+    Some(Pressure { commit_mb: m.committed_kb >> 10, limit_mb: m.limit_kb >> 10, avail_mb: m.available_kb >> 10 })
 }
 
 pub(crate) fn commit_level(used: u64, limit: u64) -> Option<CheckLevel> {
@@ -229,6 +290,7 @@ fn busy_pct(before: (u64, u64), now: (u64, u64)) -> Option<f64> {
     Some((total - idle) as f64 / total as f64 * 100.0)
 }
 
+#[cfg(windows)]
 pub fn read(pid: u32, t0: u64) -> Option<Reading> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)?;
     if started(*h) != Some(t0) {
@@ -261,6 +323,43 @@ pub fn read(pid: u32, t0: u64) -> Option<Reading> {
     })
 }
 
+#[cfg(not(windows))]
+pub fn read(pid: u32, t0: u64) -> Option<Reading> {
+    let info = super::process::stat_info(pid)?;
+    if start_time(pid)? != t0 {
+        return None;
+    }
+    let cpu = info.utime.saturating_add(info.stime).saturating_mul(10_000_000 / super::process::USER_HZ);
+    let resident = statm_resident(pid)?.saturating_mul(super::process::page_size());
+    let (read, write) = io_bytes(pid);
+    Some(Reading { cpu, memory: resident, working_set: resident, private: resident, read, write })
+}
+
+#[cfg(not(windows))]
+fn statm_resident(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+    text.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(not(windows))]
+fn io_bytes(pid: u32) -> (u64, u64) {
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/io")) else { return (0, 0) };
+    let (mut read, mut write, mut rchar, mut wchar) = (None, None, None, None);
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim().parse::<u64>().ok();
+        match key.trim() {
+            "read_bytes" => read = value,
+            "write_bytes" => write = value,
+            "rchar" => rchar = value,
+            "wchar" => wchar = value,
+            _ => {}
+        }
+    }
+    (read.or(rchar).unwrap_or(0), write.or(wchar).unwrap_or(0))
+}
+
+#[cfg(windows)]
 fn cpu_ticks(h: HANDLE) -> Option<u64> {
     let (mut created, mut exited, mut kernel, mut user) =
         (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
@@ -271,6 +370,7 @@ fn cpu_ticks(h: HANDLE) -> Option<u64> {
     Some(ticks(kernel) + ticks(user))
 }
 
+#[cfg(windows)]
 fn ticks(f: FILETIME) -> u64 {
     (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
 }
@@ -293,11 +393,28 @@ pub const MEM_STRIKES: u32 = 3;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
     use super::*;
     use crate::instances::process::start_time;
+
+    #[cfg(windows)]
+    fn sleeper() -> std::process::Child {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        Command::new(std::path::Path::new(&root).join(r"System32\PING.EXE"))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(not(windows))]
+    fn sleeper() -> std::process::Child {
+        Command::new("sleep").arg("30").stdout(Stdio::null()).spawn().unwrap()
+    }
 
     #[test]
     fn commit_warns_at_85_and_fails_at_95() {
@@ -311,17 +428,11 @@ mod tests {
 
     #[test]
     fn reads_a_running_process() {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        let mut child = Command::new(std::path::Path::new(&root).join(r"System32\PING.EXE"))
-            .args(["-n", "30", "127.0.0.1"])
-            .stdout(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .unwrap();
+        let mut child = sleeper();
         let (pid, t0) = (child.id(), start_time(child.id()).unwrap());
         let r = read(pid, t0).unwrap();
         assert!(r.memory > 0 && r.private > 0, "{r:?}");
-        assert_eq!(read(pid, t0 - 10), None, "a reused pid is not the client");
+        assert_eq!(read(pid, t0.saturating_sub(10)), None, "a reused pid is not the client");
 
         let s = Sampler::new();
         let clients = [("i".to_owned(), pid, t0, Limits::default())];
@@ -369,7 +480,10 @@ mod tests {
         assert_eq!(first.cpu_pct, None, "nothing to compare with yet");
         assert_eq!(s.system(), Some(first), "cached");
         let p = pressure().expect("Windows says how much is committed");
+        #[cfg(windows)]
         assert!(p.limit_mb >= p.commit_mb && p.commit_mb > 0 && p.avail_mb > 0, "{} {} {}", p.commit_mb, p.limit_mb, p.avail_mb);
+        #[cfg(not(windows))]
+        assert!(p.limit_mb > 0 && p.commit_mb > 0 && p.avail_mb > 0, "{} {} {}", p.commit_mb, p.limit_mb, p.avail_mb);
     }
 
     #[test]

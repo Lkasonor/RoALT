@@ -1,31 +1,45 @@
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicI64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+#[cfg(windows)]
+use tauri::Manager;
+use tauri::AppHandle;
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
     WTSRegisterSessionNotification, WTSSessionInfoEx,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
+#[cfg(windows)]
 use windows::core::{PWSTR, w};
 
+#[cfg(windows)]
 use crate::App;
+#[cfg(any(windows, test))]
 use crate::model::VaultMode;
 
 static LOCKED: AtomicBool = AtomicBool::new(false);
 static APP: OnceLock<AppHandle> = OnceLock::new();
+#[cfg(windows)]
 static SUSPENDED_AT: AtomicI64 = AtomicI64::new(0);
+#[cfg(windows)]
 static CLIENTS_AT_SUSPEND: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locked() -> bool {
     LOCKED.load(Ordering::Relaxed)
 }
 
+#[cfg(windows)]
 pub fn spawn(app: AppHandle) {
     let _ = APP.set(app);
     let started = std::thread::Builder::new().name("session".into()).spawn(|| {
@@ -38,6 +52,12 @@ pub fn spawn(app: AppHandle) {
     }
 }
 
+#[cfg(not(windows))]
+pub fn spawn(app: AppHandle) {
+    let _ = APP.set(app);
+}
+
+#[cfg(windows)]
 fn run() -> windows::core::Result<()> {
     // A message-only window gets no power broadcasts, so this one is hidden.
     // SAFETY: a hidden window of this thread, kept for the app's lifetime; the loop is its pump.
@@ -55,6 +75,7 @@ fn run() -> windows::core::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn locked_now() -> bool {
     let mut buf = PWSTR::null();
     let mut len = 0;
@@ -70,6 +91,7 @@ fn locked_now() -> bool {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let what = w.0 as u32;
     match msg {
@@ -99,10 +121,12 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(any(windows, test))]
 fn should_lock(mode: VaultMode, setting: bool, already: bool, held_open: bool) -> bool {
     mode == VaultMode::Master && setting && !already && !held_open
 }
 
+#[cfg(windows)]
 fn went_away(asleep: bool) {
     let Some(app) = APP.get() else { return };
     let s = app.state::<App>();
@@ -125,11 +149,13 @@ fn went_away(asleep: bool) {
     }
 }
 
+#[cfg(any(windows, test))]
 fn slept_min(suspended_at: i64, now: i64) -> Option<u32> {
     let min = (now - suspended_at) / 60_000;
     (suspended_at > 0 && min >= 1).then(|| u32::try_from(min).unwrap_or(u32::MAX))
 }
 
+#[cfg(windows)]
 fn woke() {
     let Some(app) = APP.get() else { return };
     let slept = slept_min(SUSPENDED_AT.swap(0, Ordering::Relaxed), crate::commands::now_ms());
