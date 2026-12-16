@@ -470,6 +470,7 @@ impl Limiter {
 
 // A cap can't be reset: Windows can't reach a process's job without the handle that went with the old
 // RoALT, and being in a job doesn't prove a cap (one taken off leaves its job behind).
+#[cfg(windows)]
 pub fn reset_followed(pid: u32, t0: u64) -> bool {
     if let Err(e) = set_tier(pid, t0, Tier::Normal).and_then(|()| set_affinity(pid, t0, None)) {
         log::warn!("could not reset the limits of client {pid}: {e}");
@@ -482,6 +483,14 @@ pub fn reset_followed(pid: u32, t0: u64) -> bool {
         log::info!("client {pid} is already in a job: a CPU cap from before RoALT restarted may stay on until it closes");
     }
     inside
+}
+
+#[cfg(not(windows))]
+pub fn reset_followed(pid: u32, t0: u64) -> bool {
+    if let Err(e) = set_tier(pid, t0, Tier::Normal).and_then(|()| set_affinity(pid, t0, None)) {
+        log::warn!("could not reset the limits of client {pid}: {e}");
+    }
+    false
 }
 
 fn summary(a: Option<&Applied>, old_job: bool, free: bool, now: Instant) -> String {
@@ -724,6 +733,7 @@ struct Lp {
     l3: u32,
 }
 
+#[cfg(windows)]
 fn topology() -> &'static Option<Vec<Lp>> {
     static TOPOLOGY: OnceLock<Option<Vec<Lp>>> = OnceLock::new();
     TOPOLOGY.get_or_init(|| {
@@ -764,6 +774,13 @@ fn topology() -> &'static Option<Vec<Lp>> {
     })
 }
 
+#[cfg(not(windows))]
+fn topology() -> &'static Option<Vec<Lp>> {
+    static TOPOLOGY: OnceLock<Option<Vec<Lp>>> = OnceLock::new();
+    TOPOLOGY.get_or_init(|| None)
+}
+
+#[cfg(windows)]
 fn l3_caches() -> Vec<(u64, u32)> {
     let mut len = 0u32;
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationCache, None, &mut len) };
@@ -952,6 +969,7 @@ pub fn clamp_affinity(mask: u64, system: u64) -> Option<u64> {
     Some(mask & system).filter(|&m| m != 0)
 }
 
+#[cfg(windows)]
 pub fn trim(pid: u32, t0: u64) -> Result<()> {
     let h = client(pid, t0, PROCESS_SET_QUOTA)?;
     // SAFETY: `h` is live with PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION.
@@ -960,6 +978,62 @@ pub fn trim(pid: u32, t0: u64) -> Result<()> {
         .map_err(|e| AppError::Internal(tr!("Could not trim Roblox (process {pid}): {why}", pid = pid, why = e.message())))
 }
 
+#[cfg(not(windows))]
+pub fn trim(pid: u32, t0: u64) -> Result<()> {
+    client(pid, t0)?;
+    log::debug!("trim of client {pid}: working set trimming isn't supported on Linux");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run_tool(program: &str, args: &[&str]) -> std::result::Result<(), String> {
+    let out = std::process::Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        Err(if err.is_empty() { format!("{program} exited with {}", out.status) } else { err })
+    }
+}
+
+#[cfg(not(windows))]
+fn cpu_list_mask(list: &str) -> Option<u64> {
+    let mut mask = 0u64;
+    for part in list.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (start, end) = match part.split_once('-') {
+            Some((a, b)) => (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?),
+            None => {
+                let cpu = part.parse::<u32>().ok()?;
+                (cpu, cpu)
+            }
+        };
+        if end < start {
+            return None;
+        }
+        for cpu in start..=end.min(63) {
+            mask |= 1u64 << cpu;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+#[cfg(not(windows))]
+fn system_mask() -> u64 {
+    if let Ok(text) = std::fs::read_to_string("/proc/self/status")
+        && let Some(line) = text.lines().find(|line| line.starts_with("Cpus_allowed_list:"))
+        && let Some(mask) = line.split_once(':').and_then(|(_, list)| cpu_list_mask(list.trim()))
+    {
+        return mask;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(64);
+    if cores >= 64 { u64::MAX } else { (1u64 << cores) - 1 }
+}
+
+#[cfg(windows)]
 fn set_affinity(pid: u32, t0: u64, mask: Option<u64>) -> Result<()> {
     let h = client(pid, t0, PROCESS_SET_INFORMATION)?;
     let (mut own, mut system) = (0usize, 0usize);
@@ -973,11 +1047,32 @@ fn set_affinity(pid: u32, t0: u64, mask: Option<u64>) -> Result<()> {
     unsafe { SetProcessAffinityMask(*h, mask as usize) }.map_err(|e| failed(pid, e))
 }
 
+#[cfg(not(windows))]
+fn set_affinity(pid: u32, t0: u64, mask: Option<u64>) -> Result<()> {
+    client(pid, t0)?;
+    let system = system_mask();
+    let mask = match mask {
+        Some(m) => clamp_affinity(m, system).ok_or_else(|| AppError::Invalid(tr!("None of those CPU cores exist here.")))?,
+        None => system,
+    };
+    let pid_s = pid.to_string();
+    let mask_s = format!("{mask:#x}");
+    run_tool("taskset", &["-p", &mask_s, &pid_s])
+        .map_err(|e| AppError::Internal(tr!("Could not limit Roblox (process {pid}): {why}", pid = pid, why = e)))
+}
+
+#[cfg(windows)]
 pub(crate) fn new_job() -> Result<Job> {
     // SAFETY: default security, no name; Owned closes the handle on drop.
     unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map(|h| Job(unsafe { Owned::new(h) })).map_err(|e| AppError::Internal(e.message()))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn new_job() -> Result<Job> {
+    Ok(Job { pid: 0 })
+}
+
+#[cfg(windows)]
 pub(crate) fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
     let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
         ControlFlags: match cap {
@@ -999,6 +1094,19 @@ pub(crate) fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
     .map_err(|e| AppError::Internal(tr!("Could not set the CPU limit: {why}", why = e.message())))
 }
 
+#[cfg(not(windows))]
+pub(crate) fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
+    if let Some(cap) = cap
+        && !(1..=100).contains(&cap)
+    {
+        return Err(AppError::Internal(tr!("Could not set the CPU limit: {why}", why = "the limit must be between 1 and 100 %")));
+    }
+    if job.pid != 0 {
+        log::debug!("process {}: CPU cap {cap:?} stored; Linux has no per-process job rate control", job.pid);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tier {
     Eco,
@@ -1018,6 +1126,7 @@ impl Tier {
 
 // A control mask of 0 is the documented way back to what the system manages; a control bit with its state bit
 // clear is the documented way to opt out of throttling (HighQoS).
+#[cfg(windows)]
 fn set_tier(pid: u32, t0: u64, tier: Tier) -> Result<()> {
     let h = client(pid, t0, PROCESS_SET_INFORMATION)?;
     let throttling = |control: u32, state: u32| {
@@ -1063,10 +1172,41 @@ fn set_tier(pid: u32, t0: u64, tier: Tier) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn set_tier(pid: u32, t0: u64, tier: Tier) -> Result<()> {
+    client(pid, t0)?;
+    let pid_s = pid.to_string();
+    let nice = match tier {
+        Tier::Eco => "10",
+        Tier::Normal => "0",
+        Tier::Boost => "-5",
+    };
+    if let Err(e) = run_tool("renice", &["-n", nice, "-p", &pid_s]) {
+        if tier == Tier::Boost {
+            log::debug!("process {pid}: boost priority not applied: {e}");
+            if let Err(e) = run_tool("renice", &["-n", "0", "-p", &pid_s]) {
+                log::debug!("process {pid}: priority not put back to normal: {e}");
+            }
+        } else {
+            return Err(AppError::Internal(tr!("Could not limit Roblox (process {pid}): {why}", pid = pid, why = e)));
+        }
+    }
+    let io = match tier {
+        Tier::Eco => run_tool("ionice", &["-c", "3", "-p", &pid_s]),
+        Tier::Normal | Tier::Boost => run_tool("ionice", &["-c", "2", "-n", "4", "-p", &pid_s]),
+    };
+    if let Err(e) = io {
+        log::debug!("process {pid}: disk priority not set: {e}");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn set_io_priority(h: HANDLE, priority: u32) -> i32 {
     unsafe { NtSetInformationProcess(h, PROCESS_IO_PRIORITY, (&raw const priority).cast(), size_of::<u32>() as u32) }
 }
 
+#[cfg(windows)]
 fn client(pid: u32, t0: u64, rights: PROCESS_ACCESS_RIGHTS) -> Result<Owned<HANDLE>> {
     let h = open(pid, rights | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)
         .ok_or_else(|| AppError::Internal(tr!("Could not reach Roblox (process {pid}).", pid = pid)))?;
@@ -1076,6 +1216,16 @@ fn client(pid: u32, t0: u64, rights: PROCESS_ACCESS_RIGHTS) -> Result<Owned<HAND
     Ok(h)
 }
 
+#[cfg(not(windows))]
+fn client(pid: u32, t0: u64) -> Result<()> {
+    if start_time(pid) == Some(t0) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(tr!("That client has closed.")))
+    }
+}
+
+#[cfg(windows)]
 fn failed(pid: u32, e: windows::core::Error) -> AppError {
     AppError::Internal(tr!("Could not limit Roblox (process {pid}): {why}", pid = pid, why = e.message()))
 }

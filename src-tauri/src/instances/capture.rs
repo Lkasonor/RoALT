@@ -637,7 +637,7 @@ mod linux {
             {
                 return Some(shot);
             }
-            let newest = self.by_request.values().filter(|s| fits(s)).max_by_key(|s| s.seq);
+            let newest = self.by_request.values().filter(|&s| fits(s)).max_by_key(|s| s.seq);
             if newest.is_some() || !remote { newest.or_else(|| self.by_request.values().max_by_key(|s| s.seq)) } else { None }
         }
     }

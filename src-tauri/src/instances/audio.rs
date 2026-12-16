@@ -154,7 +154,7 @@ mod linux {
         {
             for id in pactl_ids(&text, pid) {
                 let id = id.to_string();
-                if set_tool("pactl", &["set-sink-input-mute", &id, flag]) {
+                if set_tool("pactl", &["set-sink-input-mute", id.as_str(), flag]) {
                     muted += 1;
                 }
             }
@@ -165,7 +165,7 @@ mod linux {
         {
             for id in pipewire_ids(&dump, pid) {
                 let id = id.to_string();
-                if set_tool("wpctl", &["set-mute", &id, flag]) {
+                if set_tool("wpctl", &["set-mute", id.as_str(), flag]) {
                     muted += 1;
                 }
             }

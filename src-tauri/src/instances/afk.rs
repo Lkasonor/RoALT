@@ -620,7 +620,7 @@ mod linux {
         let up = flags & KEYEVENTF_KEYUP != 0;
         if *YDOTOOL {
             let arg = format!("{code}:{}", if up { 0 } else { 1 });
-            if window::run_tool("ydotool", &["key", &arg]) {
+            if window::run_tool("ydotool", &["key", arg.as_str()]) {
                 return;
             }
         }
@@ -676,13 +676,13 @@ mod linux {
         let id = hwnd.to_string();
         let mut activated = false;
         if wmctrl {
-            activated |= window::run_tool("wmctrl", &["-i", "-a", &hex]);
+            activated |= window::run_tool("wmctrl", &["-i", "-a", hex.as_str()]);
         }
         if xdotool {
-            activated |= window::run_tool("xdotool", &["windowactivate", &id]);
+            activated |= window::run_tool("xdotool", &["windowactivate", id.as_str()]);
         }
         if !activated && xdotool {
-            activated = window::run_tool("xdotool", &["windowraise", &id]);
+            activated = window::run_tool("xdotool", &["windowraise", id.as_str()]);
         }
         if !activated {
             return false;

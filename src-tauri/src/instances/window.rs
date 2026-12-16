@@ -1215,11 +1215,11 @@ mod linux {
             return;
         }
         let id = hwnd.to_string();
-        if run_tool("xdotool", &["windowminimize", &id]) {
+        if run_tool("xdotool", &["windowminimize", id.as_str()]) {
             return;
         }
         let hex = format!("0x{hwnd:x}");
-        let _ = run_tool("wmctrl", &["-i", "-r", &hex, "-b", "add,hidden"]);
+        let _ = run_tool("wmctrl", &["-i", "-r", hex.as_str(), "-b", "add,hidden"]);
     }
 
     fn normal(hwnd: HWND) {
@@ -1228,8 +1228,8 @@ mod linux {
         }
         let id = hwnd.to_string();
         let hex = format!("0x{hwnd:x}");
-        let _ = run_tool("xdotool", &["windowmap", &id]);
-        let _ = run_tool("wmctrl", &["-i", "-r", &hex, "-b", "remove,hidden"]);
+        let _ = run_tool("xdotool", &["windowmap", id.as_str()]);
+        let _ = run_tool("wmctrl", &["-i", "-r", hex.as_str(), "-b", "remove,hidden"]);
     }
 
     fn back_to_tiny(pid: u32, hwnd: HWND) {
@@ -1312,7 +1312,8 @@ mod linux {
 
     fn write_title(hwnd: HWND, wide: &[u16]) -> bool {
         let title = String::from_utf16_lossy(wide);
-        run_tool("xdotool", &["set_window", "--name", &title, &hwnd.to_string()])
+        let id = hwnd.to_string();
+        run_tool("xdotool", &["set_window", "--name", title.as_str(), id.as_str()])
     }
 
     pub fn retitle(want: &[(u32, Option<String>)]) {
@@ -1328,7 +1329,7 @@ mod linux {
                 Some(t) => t.encode_utf16().collect(),
                 None => original[pid].clone(),
             };
-            if now == goal.as_slice() {
+            if now.as_slice() == goal.as_slice() {
                 if title.is_none() {
                     original.remove(pid);
                 }
@@ -1349,12 +1350,12 @@ mod linux {
         }
         let id = hwnd.to_string();
         let hex = format!("0x{hwnd:x}");
-        let _ = run_tool("xdotool", &["windowmap", &id]);
+        let _ = run_tool("xdotool", &["windowmap", id.as_str()]);
         if process::hung(pid) {
             return;
         }
-        let _ = run_tool("wmctrl", &["-i", "-r", &hex, "-b", "remove,hidden"]);
-        let _ = run_tool("xdotool", &["windowraise", &id]);
+        let _ = run_tool("wmctrl", &["-i", "-r", hex.as_str(), "-b", "remove,hidden"]);
+        let _ = run_tool("xdotool", &["windowraise", id.as_str()]);
         back_to_tiny(pid, hwnd);
     }
 
@@ -1495,10 +1496,10 @@ mod linux {
                 true
             } else {
                 let (x, y) = (x.to_string(), y.to_string());
-                run_tool("xdotool", &["windowmove", &id, &x, &y])
+                run_tool("xdotool", &["windowmove", id.as_str(), x.as_str(), y.as_str()])
             };
             let (ws, hs) = (w.to_string(), h.to_string());
-            let sized = run_tool("xdotool", &["windowsize", &id, &ws, &hs]);
+            let sized = run_tool("xdotool", &["windowsize", id.as_str(), ws.as_str(), hs.as_str()]);
             done = moved && sized;
         }
         if done {
@@ -1507,7 +1508,7 @@ mod linux {
         let (px, py) = if keep_place { geometry(hwnd).map_or((x, y), |r| (r.left, r.top)) } else { (x, y) };
         let geom = format!("0,{px},{py},{w},{h}");
         let hex = format!("0x{hwnd:x}");
-        if !run_tool("wmctrl", &["-i", "-r", &hex, "-e", &geom]) {
+        if !run_tool("wmctrl", &["-i", "-r", hex.as_str(), "-e", geom.as_str()]) {
             log::debug!("resize of window {hwnd:#x} skipped: install xdotool or wmctrl");
         }
     }
@@ -1790,7 +1791,7 @@ mod linux {
 
 #[cfg(not(windows))]
 pub use linux::{
-    Preview, ROBLOX_MIN, Rect, Shot, Show, Small, Status, Thumb, client_in_frame, cycle, default_frame, drag_style, frame_of, free_resize, grid,
+    FrameRect, Preview, ROBLOX_MIN, Rect, Shot, Show, Small, Status, Thumb, client_in_frame, cycle, default_frame, drag_style, frame_of, free_resize, grid,
     hide_on_launch, micro, next_in_cycle, place, preview, recover, restore_cmd, retitle, retitled, set_style, show, show_all, slot_rect, small_size,
     status_of, style_of, sweep, tile, unhide, user_sized,
 };

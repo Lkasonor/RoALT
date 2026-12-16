@@ -1035,12 +1035,12 @@ mod linux {
 
     fn xdo_move((x, y): (i32, i32)) -> bool {
         let (x, y) = (x.to_string(), y.to_string());
-        xdo(&["mousemove", &x, &y])
+        xdo(&["mousemove", x.as_str(), y.as_str()])
     }
 
     fn xdo_move_relative(dx: i32, dy: i32) -> bool {
         let (dx, dy) = (dx.to_string(), dy.to_string());
-        xdo(&["mousemove_relative", "--", &dx, &dy])
+        xdo(&["mousemove_relative", "--", dx.as_str(), dy.as_str()])
     }
 
     fn in_front(hwnd: HWND) -> bool {
