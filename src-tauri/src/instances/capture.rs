@@ -2,7 +2,7 @@
 // Before Windows 11 capture draws a yellow frame around the window: the desktop dashboard uses `thumbs` there.
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -598,7 +598,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::{last, request, unsupported};
+pub use win::{last, request, unsupported};
 
 #[cfg(not(windows))]
 mod linux {
@@ -777,7 +777,7 @@ mod linux {
 
     fn parse_ppm(data: &[u8], max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
         let mut at = 0;
-        if ppm_token(data, &mut at)? != b"P6" {
+        if ppm_token(data, &mut at)? != b"P6".as_slice() {
             return None;
         }
         let w: u32 = std::str::from_utf8(ppm_token(data, &mut at)?).ok()?.parse().ok()?;

@@ -8,7 +8,7 @@ const TRIES: u32 = 5;
 const STEP: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
     MMDeviceEnumerator, eRender,
@@ -55,7 +55,7 @@ fn set_once(pid: u32, mute: bool) -> Result<u32> {
 }
 
 #[cfg(windows)]
-pub use windows::set_mute;
+pub use win::set_mute;
 
 #[cfg(not(windows))]
 mod linux {

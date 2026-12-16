@@ -2,7 +2,7 @@
 // to it whatever the style, so those loops must not start: a low-level mouse hook takes the press instead.
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -616,7 +616,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::{mark_small, set_clients, start};
+pub use win::{mark_small, set_clients, start};
 
 #[cfg(not(windows))]
 mod linux {

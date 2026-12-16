@@ -1,7 +1,7 @@
 // Window control: Win32 APIs on Windows, best-effort wmctrl/xdotool on X11/XWayland elsewhere.
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -994,16 +994,17 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::{
+pub use win::{
     Preview, ROBLOX_MIN, Rect, Shot, Show, Small, Status, Thumb, client_in_frame, cycle, default_frame, drag_style, frame_of, free_resize, grid,
     hide_on_launch, micro, next_in_cycle, place, preview, recover, restore_cmd, retitle, retitled, set_style, show, show_all, slot_rect, small_size,
     status_of, style_of, sweep, tile, unhide, user_sized,
 };
 
 #[cfg(windows)]
-pub(super) use windows::{UNHIDE_TIME, hide};
+pub(super) use win::{UNHIDE_TIME, hide};
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod linux {
     use std::collections::HashMap;
     use std::process::{Command, Stdio};
@@ -1148,7 +1149,7 @@ mod linux {
             return None;
         }
         let id = hwnd.to_string();
-        let text = tool_output("xdotool", &["getwindowgeometry", "--shell", &id])?;
+        let text = tool_output("xdotool", &["getwindowgeometry", "--shell", id.as_str()])?;
         let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.trim().parse::<i32>().ok());
         let (x, y, w, h) = (field("X=")?, field("Y=")?, field("WIDTH=")?, field("HEIGHT=")?);
         (w > 0 && h > 0).then(|| FrameRect { left: x, top: y, right: x + w, bottom: y + h })
@@ -1306,7 +1307,8 @@ mod linux {
     }
 
     fn read_title(hwnd: HWND) -> Option<Vec<u16>> {
-        let text = tool_output("xdotool", &["getwindowname", &hwnd.to_string()])?;
+        let id = hwnd.to_string();
+        let text = tool_output("xdotool", &["getwindowname", id.as_str()])?;
         Some(text.encode_utf16().collect())
     }
 
@@ -1606,7 +1608,7 @@ mod linux {
     }
 
     fn frame(_hwnd: HWND) -> Option<(i32, i32)> {
-        Some((0, 0))
+        x11().then_some((0, 0))
     }
 
     pub fn frame_of(pid: u32) -> Option<(i32, i32)> {

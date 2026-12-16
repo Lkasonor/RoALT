@@ -527,7 +527,8 @@ fn send_signal(pid: u32, signal: &str) -> std::result::Result<(), String> {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(if err.is_empty() { format!("kill exited with {}", out.status) } else { err })
+        let status = out.status;
+        Err(if err.is_empty() { format!("kill exited with {status}") } else { err })
     }
 }
 

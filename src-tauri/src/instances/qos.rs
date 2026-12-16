@@ -16,7 +16,7 @@ pub fn applied_this_boot(applied_boot_ms: i64, boot_ms: i64) -> bool {
 }
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
@@ -117,9 +117,10 @@ pub fn boot_ms(now_ms: i64) -> i64 {
 }
 
 #[cfg(windows)]
-pub use windows::{apply, boot_ms, run_elevated, script};
+pub use win::{apply, boot_ms, run_elevated, script};
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod linux {
     use super::{MAX_KBPS, MIN_KBPS, Refusals};
     use crate::error::{AppError, Result};

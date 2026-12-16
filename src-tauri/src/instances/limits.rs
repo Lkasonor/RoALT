@@ -992,7 +992,8 @@ fn run_tool(program: &str, args: &[&str]) -> std::result::Result<(), String> {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(if err.is_empty() { format!("{program} exited with {}", out.status) } else { err })
+        let status = out.status;
+        Err(if err.is_empty() { format!("{program} exited with {status}") } else { err })
     }
 }
 
@@ -1102,7 +1103,8 @@ pub(crate) fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
         return Err(AppError::Internal(tr!("Could not set the CPU limit: {why}", why = "the limit must be between 1 and 100 %")));
     }
     if job.pid != 0 {
-        log::debug!("process {}: CPU cap {cap:?} stored; Linux has no per-process job rate control", job.pid);
+        let pid = job.pid;
+        log::debug!("process {pid}: CPU cap {cap:?} stored; Linux has no per-process job rate control");
     }
     Ok(())
 }
@@ -1232,15 +1234,21 @@ fn failed(pid: u32, e: windows::core::Error) -> AppError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
 
+    #[cfg(windows)]
     use windows::Win32::Foundation::E_INVALIDARG;
+    #[cfg(windows)]
     use windows::Win32::System::Threading::{GetPriorityClass, GetProcessInformation, PROCESS_QUERY_INFORMATION};
 
     use super::*;
-    use crate::instances::process::{NtQueryInformationProcess, start_time};
+    #[cfg(windows)]
+    use crate::instances::process::NtQueryInformationProcess;
+    use crate::instances::process::start_time;
 
+    #[cfg(windows)]
     fn ping() -> (Child, u32, u64) {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let child = Command::new(std::path::Path::new(&root).join(r"System32\PING.EXE"))
@@ -1249,6 +1257,13 @@ mod tests {
             .creation_flags(0x0800_0000)
             .spawn()
             .unwrap();
+        let (pid, t0) = (child.id(), start_time(child.id()).unwrap());
+        (child, pid, t0)
+    }
+
+    #[cfg(not(windows))]
+    fn ping() -> (Child, u32, u64) {
+        let child = Command::new("sleep").arg("30").stdout(Stdio::null()).spawn().unwrap();
         let (pid, t0) = (child.id(), start_time(child.id()).unwrap());
         (child, pid, t0)
     }
@@ -1280,6 +1295,7 @@ mod tests {
         child.wait().unwrap();
     }
 
+    #[cfg(windows)]
     fn system() -> u64 {
         let (mut own, mut system) = (0usize, 0usize);
         // SAFETY: the pseudo handle of this process; the out pointers are locals.
@@ -1287,6 +1303,7 @@ mod tests {
         system as u64
     }
 
+    #[cfg(windows)]
     fn affinity(pid: u32) -> u64 {
         let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
         let (mut own, mut system) = (0usize, 0usize);
@@ -1295,7 +1312,42 @@ mod tests {
         own as u64
     }
 
+    #[cfg(not(windows))]
+    fn parse_cpu_list(list: &str) -> u64 {
+        let mut mask = 0u64;
+        for part in list.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let (start, end) = match part.split_once('-') {
+                Some((a, b)) => (a.trim().parse::<u32>().unwrap(), b.trim().parse::<u32>().unwrap()),
+                None => {
+                    let cpu = part.parse::<u32>().unwrap();
+                    (cpu, cpu)
+                }
+            };
+            for cpu in start..=end.min(63) {
+                mask |= 1u64 << cpu;
+            }
+        }
+        mask
+    }
+
+    #[cfg(not(windows))]
+    fn affinity(pid: u32) -> u64 {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let line = text.lines().find(|line| line.starts_with("Cpus_allowed_list:")).unwrap();
+        parse_cpu_list(line.split_once(':').unwrap().1.trim())
+    }
+
+    #[cfg(not(windows))]
+    fn system() -> u64 {
+        affinity(std::process::id())
+    }
+
     // Before Windows 11 these can't be read back, though they are still set.
+    #[cfg(windows)]
     fn throttling(pid: u32) -> Option<(u32, u32)> {
         let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
         let mut s = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: 0, StateMask: 0 };
@@ -1309,6 +1361,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn io_priority(h: HANDLE) -> u32 {
         let mut priority = u32::MAX;
         let st = unsafe { NtQueryInformationProcess(h, PROCESS_IO_PRIORITY, (&raw mut priority).cast(), size_of::<u32>() as u32, std::ptr::null_mut()) };
@@ -1316,6 +1369,7 @@ mod tests {
         priority
     }
 
+    #[cfg(windows)]
     #[test]
     fn disk_priority_goes_low_and_back_to_normal() {
         let own = unsafe { windows::Win32::System::Threading::GetCurrentProcess() };
@@ -1325,6 +1379,7 @@ mod tests {
         assert_eq!(io_priority(own), IO_NORMAL);
     }
 
+    #[cfg(windows)]
     fn gpu_class(pid: u32) -> Option<i32> {
         let h = open(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
         let mut class = -1;
@@ -1332,6 +1387,7 @@ mod tests {
         (st >= 0).then_some(class)
     }
 
+    #[cfg(windows)]
     #[test]
     fn efficiency_mode_holds_and_goes_back_to_the_system() {
         let (mut child, pid, t0) = ping();
@@ -1353,6 +1409,7 @@ mod tests {
         child.wait().unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn boost_raises_a_client_and_a_restart_puts_it_back() {
         let (mut child, pid, t0) = ping();
@@ -1380,6 +1437,7 @@ mod tests {
         child.wait().unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_followed_client_gets_its_efficiency_mode_and_cores_back() {
         let (mut child, pid, t0) = ping();
@@ -1634,6 +1692,7 @@ mod tests {
         let n = std::thread::available_parallelism().map_or(1, |n| n.get());
         assert!(topology().as_ref().is_none_or(|t| t.len() <= n));
         assert!(efficiency_classes().len() <= 64);
+        #[cfg(windows)]
         assert!(l3_caches().iter().all(|&(mask, size)| mask != 0 && size > 0));
     }
 
@@ -1936,6 +1995,7 @@ mod tests {
         assert_eq!((shield_cap(8, 16), alt(&v, &[], true)), (4, Some(4)), "the load shield is tighter");
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_lease_puts_base_caps_back_and_the_next_sync_reapplies() {
         use windows::Win32::System::JobObjects::QueryInformationJobObject;

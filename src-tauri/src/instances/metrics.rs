@@ -236,7 +236,10 @@ fn meminfo() -> Option<MemInfo> {
     let get = |key: &str| {
         text.lines().find_map(|line| {
             let (name, rest) = line.split_once(':')?;
-            (name == key).then(|| rest.split_whitespace().next()?.parse::<u64>().ok()).flatten()
+            if name != key {
+                return None;
+            }
+            rest.split_whitespace().next()?.parse::<u64>().ok()
         })
     };
     let total_kb = get("MemTotal")?;

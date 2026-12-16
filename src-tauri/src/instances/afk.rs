@@ -3,7 +3,7 @@
 // (measured 2026-11-02).
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -358,13 +358,13 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::{AfkClient, Plan, awake_wanted, due_at, plan, spawn};
+pub use win::{AfkClient, Plan, awake_wanted, due_at, plan, spawn};
 
 #[cfg(windows)]
-pub(crate) use windows::{idle_ms, mark_ours, note_user, user_idle_ms};
+pub(crate) use win::{idle_ms, mark_ours, note_user, user_idle_ms};
 
 #[cfg(windows)]
-pub(super) use windows::{key, to_front};
+pub(super) use win::{key, to_front};
 
 #[cfg(not(windows))]
 mod linux {

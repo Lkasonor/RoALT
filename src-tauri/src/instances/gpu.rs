@@ -80,7 +80,7 @@ pub struct Usage {
 }
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::time::Instant;
 
 use windows::Win32::System::Performance::{
@@ -246,9 +246,10 @@ fn values<T>(counter: PDH_HCOUNTER, f: impl FnOnce(&mut dyn Iterator<Item = (&st
 }
 
 #[cfg(windows)]
-pub use windows::{Gpu, adapter, pair};
+pub use win::{Gpu, adapter, pair};
 
 #[cfg(not(windows))]
+#[allow(dead_code, clippy::unnecessary_wraps)]
 mod linux {
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -341,7 +342,7 @@ mod linux {
                 .unwrap_or_default();
             let name = names
                 .iter()
-                .find(|(b, _)| *b == bdf)
+                .find(|entry| entry.0.as_str() == bdf.as_str())
                 .map(|(_, n)| n.clone())
                 .unwrap_or_else(|| vendor_name(vendor, dev));
             let vram_mb = read_num(&device.join("mem_info_vram_total")).unwrap_or(0) as f64 / MB;
@@ -429,7 +430,7 @@ mod tests {
         #[cfg(windows)]
         {
             let l = windows::Win32::Foundation::LUID { LowPart: 0x1F00D, HighPart: 2 };
-            assert_eq!(super::windows::luid_key(l), luid_of("luid_0x00000002_0x0001F00D").unwrap(), "DXGI and PDH name an adapter alike");
+            assert_eq!(super::win::luid_key(l), luid_of("luid_0x00000002_0x0001F00D").unwrap(), "DXGI and PDH name an adapter alike");
         }
     }
 

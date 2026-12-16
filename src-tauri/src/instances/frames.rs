@@ -2,7 +2,7 @@
 // the same public API as an empty implementation.
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
@@ -368,7 +368,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::{allow, block, ever_presented, presents, stats, status, stop, sync};
+pub use win::{allow, block, ever_presented, presents, stats, status, stop, sync};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -438,6 +438,7 @@ fn block_of(stamps: &[i64], from: i64, to: i64, freq: i64) -> Block {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code, clippy::unnecessary_wraps)]
 mod linux {
     use super::{Block, Fps, Presents};
     use crate::error::{AppError, Result};

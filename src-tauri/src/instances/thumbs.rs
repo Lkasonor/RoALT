@@ -16,7 +16,7 @@ pub struct ThumbPlace {
 }
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -143,9 +143,10 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::place;
+pub use win::place;
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod linux {
     use crate::instances::process::WindowHandle as HWND;
 

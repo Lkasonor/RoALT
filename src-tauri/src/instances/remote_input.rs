@@ -2,7 +2,7 @@
 // the movement keys instead. Windows cancels a touch contact that stops getting frames.
 
 #[cfg(windows)]
-mod windows {
+mod win {
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
@@ -899,7 +899,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use windows::{
+pub use win::{
     Client, MoveKey, Phase, camera_drag, holding, key, release_all, release_now, release_owner, tap_key, touch,
 };
 
@@ -970,7 +970,6 @@ mod linux {
     struct HeldKey {
         owner: Uuid,
         key: MoveKey,
-        client: Client,
     }
 
     struct HeldFinger {
@@ -1124,7 +1123,7 @@ mod linux {
             return true;
         }
         let already = st.keys.iter().any(|k| k.key == key);
-        st.keys.push(HeldKey { owner, key, client });
+        st.keys.push(HeldKey { owner, key });
         if !already {
             send_key(key, true);
         }
