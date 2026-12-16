@@ -123,14 +123,14 @@ directory at the same time, or Sober will refuse or corrupt the shared profile.
 - **Tray icon:** GNOME/Wayland requires the AppIndicator extension (above). Without it the app
   still runs, but the tray icon and its menu are hidden; use the main window instead.
 - **Sober windows and tiling:** Wayland compositors do not let apps place windows arbitrarily.
-  If RoALT's multi-screen tiling or window placement cannot move Sober windows on Wayland, force
-  the Sober/Roblox windows through XWayland with `SDL_VIDEODRIVER=x11`:
+  By default, RoALT automatically launches Sober with `--env=SDL_VIDEODRIVER=x11` (XWayland) so
+  multi-screen tiling, resizing, and Anti-AFK (`wmctrl` / `xdotool`) work out of the box without
+  manual setup. To force native Wayland instead, start RoALT with `ROALT_SDL_VIDEODRIVER=wayland`
+  (or `ROALT_SDL_VIDEODRIVER=default`).
+
+  If you also launch Sober manually outside RoALT, you can persist the same setting for Flatpak:
 
   ```bash
-  # One-off launch
-  SDL_VIDEODRIVER=x11 flatpak run org.vinegarhq.Sober
-
-  # Or persistently for the Sober Flatpak (recommended for tiling)
   flatpak override --user --env=SDL_VIDEODRIVER=x11 org.vinegarhq.Sober
   # Undo later with:
   flatpak override --user --unset-env=SDL_VIDEODRIVER org.vinegarhq.Sober

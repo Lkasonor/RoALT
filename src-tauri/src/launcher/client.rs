@@ -343,6 +343,7 @@ pub fn start(_account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[S
 #[cfg(not(windows))]
 pub fn start(account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[String]) -> Result<(u32, u64)> {
     let profile = sober_profile_dir(account_id)?;
+    let sdl_driver = sober_sdl_video_driver();
     let mut cmd = Command::new(&exe.path);
     if is_flatpak(&exe.path) {
         let data = profile.join("data");
@@ -353,13 +354,19 @@ pub fn start(account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[St
             .arg(format!("--env=HOME={}", profile.display()))
             .arg(format!("--env=XDG_DATA_HOME={}", data.display()))
             .arg(format!("--env=XDG_CONFIG_HOME={}", config.display()))
-            .arg(format!("--env=XDG_CACHE_HOME={}", cache.display()))
-            .arg("org.vinegarhq.Sober");
+            .arg(format!("--env=XDG_CACHE_HOME={}", cache.display()));
+        if let Some(driver) = &sdl_driver {
+            cmd.arg(format!("--env=SDL_VIDEODRIVER={driver}"));
+        }
+        cmd.arg("org.vinegarhq.Sober");
     } else {
         cmd.env("HOME", &profile)
             .env("XDG_DATA_HOME", profile.join("data"))
             .env("XDG_CONFIG_HOME", profile.join("config"))
             .env("XDG_CACHE_HOME", profile.join("cache"));
+        if let Some(driver) = &sdl_driver {
+            cmd.env("SDL_VIDEODRIVER", driver);
+        }
     }
     cmd.arg(uri.expose());
     for a in extra {
@@ -378,6 +385,23 @@ pub fn start(account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[St
     });
     log::info!("started Sober for this launch in {}", profile.display());
     Ok((child.id(), started))
+}
+
+// Default Sober to XWayland (`x11`) so RoALT's window tiling and Anti-AFK work on Wayland sessions.
+// Set `ROALT_SDL_VIDEODRIVER=wayland` (or `default` / empty) to opt out.
+#[cfg(not(windows))]
+fn sober_sdl_video_driver() -> Option<String> {
+    match std::env::var("ROALT_SDL_VIDEODRIVER") {
+        Ok(v) => {
+            let trimmed = v.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Err(_) => Some("x11".to_owned()),
+    }
 }
 
 #[cfg(not(windows))]
