@@ -512,8 +512,16 @@ async fn run_install(app: &AppHandle, s: &App) -> Result<()> {
 
 #[cfg(not(windows))]
 fn run_flatpak_update(flatpak: &Path, timeout: Duration) -> Result<()> {
-    let mut child = Command::new(flatpak)
-        .args(["update", "-y", "org.vinegarhq.Sober"])
+    let mut cmd = Command::new(flatpak);
+    if let Some(dir) = client::flatpak_user_dir() {
+        cmd.env("FLATPAK_USER_DIR", dir);
+    }
+    cmd.arg("update");
+    if let Some(installation) = client::flatpak_installation_flag() {
+        cmd.arg(installation);
+    }
+    let mut child = cmd
+        .args(["-y", "org.vinegarhq.Sober"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

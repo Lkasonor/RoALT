@@ -82,16 +82,29 @@ pub fn find() -> Result<ClientExe> {
 
 #[cfg(not(windows))]
 fn flatpak_sober_installed() -> bool {
-    let mut cmd = Command::new("flatpak");
-    if let Some(dir) = flatpak_user_dir() {
-        cmd.env("FLATPAK_USER_DIR", dir);
+    flatpak_installation_flag().is_some()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn flatpak_installation_flag() -> Option<&'static str> {
+    // `flatpak run` defaults to the system installation even when Sober is user-installed.
+    for scope in ["--user", "--system"] {
+        let mut cmd = Command::new("flatpak");
+        if let Some(dir) = flatpak_user_dir() {
+            cmd.env("FLATPAK_USER_DIR", dir);
+        }
+        if cmd
+            .args(["info", scope, "org.vinegarhq.Sober"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Some(scope);
+        }
     }
-    cmd.args(["info", "org.vinegarhq.Sober"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    None
 }
 
 #[cfg(windows)]
@@ -364,6 +377,9 @@ pub fn start(account_id: Option<i64>, exe: &ClientExe, uri: &Secret, extra: &[St
     }
     if is_flatpak(&exe.path) {
         cmd.arg("run");
+        if let Some(installation) = flatpak_installation_flag() {
+            cmd.arg(installation);
+        }
         match sdl_driver.as_deref() {
             Some(d) if d.eq_ignore_ascii_case("x11") => {
                 // Sober's manifest uses `fallback-x11`, which omits X11 under Wayland unless forced.
@@ -448,7 +464,7 @@ fn real_home() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn flatpak_user_dir() -> Option<PathBuf> {
+pub(crate) fn flatpak_user_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("FLATPAK_USER_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(d));
     }

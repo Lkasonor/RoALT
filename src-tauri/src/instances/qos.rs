@@ -62,12 +62,6 @@ pub fn apply(kbps: u32) -> Result<()> {
     Ok(())
 }
 
-pub struct Refusals {
-    pub declined: String,
-    pub late: String,
-    pub refused: fn(u32) -> String,
-}
-
 pub fn run_elevated(script: &str, refusals: Refusals) -> Result<()> {
     let exe = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let exe = std::path::Path::new(&exe).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
