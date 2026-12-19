@@ -13,7 +13,7 @@ tauri-build = { version = "2.7", features = [] }
 [dependencies]
 # unstable: child webviews (`Window::add_child`).
 # x11 and dbus stay off: they pull crates that aren't in Cargo.lock; GTK handles Wayland natively.
-tauri = { version = "2.12", default-features = false, features = ["wry", "dynamic-acl", "tray-icon", "unstable"] }
+tauri = { version = "2.12", default-features = false, features = ["wry", "dynamic-acl", "tray-icon", "unstable", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
