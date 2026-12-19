@@ -592,9 +592,11 @@ fn link_or_copy_tree(src_root: &Path, dst_root: &Path) {
             if ft.is_dir() {
                 stack.push((src, dst));
             } else if ft.is_file() && !dst.exists() {
-                if std::fs::hard_link(&src, &dst).is_err()
-                    && let Err(e) = std::fs::copy(&src, &dst)
-                {
+                // Copy, never hard-link: Sober takes a `flock(2)` on the APKs in `packages/`
+                // as its single-instance lock. Hard links share one inode, so every profile
+                // would hold the same lock and a second account would abort with
+                // "An instance of Sober is already running".
+                if let Err(e) = std::fs::copy(&src, &dst) {
                     log::debug!("couldn't copy {} into {}: {e}", src.display(), dst.display());
                 }
             } else if ft.is_symlink() && !dst.exists()
@@ -845,6 +847,21 @@ mod tests {
         assert_eq!(parse_sdl_video_driver(Some("default")), None);
         assert_eq!(parse_sdl_video_driver(Some("x11")).as_deref(), Some("x11"));
         assert_eq!(parse_sdl_video_driver(Some("wayland")).as_deref(), Some("wayland"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn seeding_copies_apks_instead_of_hard_linking_them() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("roalt-seed-test-{}", uuid::Uuid::new_v4()));
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("base.apk"), b"apk bytes").unwrap();
+        link_or_copy_tree(&src, &dst);
+        let a = std::fs::metadata(src.join("base.apk")).unwrap();
+        let b = std::fs::metadata(dst.join("base.apk")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_ne!(a.ino(), b.ino(), "profile seeding must copy, not hard-link, or Sober's single-instance flock is shared across profiles");
     }
 
     #[cfg(windows)]
