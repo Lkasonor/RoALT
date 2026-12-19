@@ -117,6 +117,7 @@ fn file_for(account_id: Option<i64>) -> Option<PathBuf> {
 }
 
 fn all_files() -> Vec<PathBuf> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut files: Vec<PathBuf> = file().into_iter().collect();
     #[cfg(not(windows))]
     {

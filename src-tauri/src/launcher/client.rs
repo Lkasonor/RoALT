@@ -200,16 +200,15 @@ fn is_roblox_launcher(path: &Path) -> bool {
 }
 
 pub fn is_roblox(path: &Path) -> bool {
-    if is_player(path) || is_roblox_launcher(path) {
-        return true;
-    }
-    #[cfg(not(windows))]
-    {
-        path.file_name().is_some_and(|n| n.to_str().is_some_and(|n| n == "sober"))
-    }
-    #[cfg(windows)]
-    {
-        false
+    is_player(path) || is_roblox_launcher(path) || {
+        #[cfg(not(windows))]
+        {
+            path.file_name().is_some_and(|n| n.to_str().is_some_and(|n| n == "sober"))
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
     }
 }
 

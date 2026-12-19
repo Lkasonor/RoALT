@@ -368,7 +368,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use win::{allow, block, ever_presented, presents, stats, status, stop, sync};
+pub use win::{allow, block, ever_presented, stats, status, stop, sync};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]

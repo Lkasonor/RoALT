@@ -358,10 +358,10 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub use win::{AfkClient, Plan, awake_wanted, due_at, plan, spawn};
+pub use win::{AfkClient, due_at, spawn};
 
 #[cfg(windows)]
-pub(crate) use win::{idle_ms, mark_ours, note_user, user_idle_ms};
+pub(crate) use win::{mark_ours, note_user, user_idle_ms};
 
 #[cfg(windows)]
 pub(super) use win::{key, to_front};

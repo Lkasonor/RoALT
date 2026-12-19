@@ -995,9 +995,9 @@ mod tests {
 
 #[cfg(windows)]
 pub use win::{
-    Preview, ROBLOX_MIN, Rect, Shot, Show, Small, Status, Thumb, client_in_frame, cycle, default_frame, drag_style, frame_of, free_resize, grid,
-    hide_on_launch, micro, next_in_cycle, place, preview, recover, restore_cmd, retitle, retitled, set_style, show, show_all, slot_rect, small_size,
-    status_of, style_of, sweep, tile, unhide, user_sized,
+    Rect, Shot, Show, Status, Thumb, client_in_frame, cycle, default_frame, drag_style, frame_of, free_resize,
+    hide_on_launch, micro, place, preview, recover, retitle, retitled, set_style, show, show_all, slot_rect,
+    style_of, sweep, tile, unhide, user_sized,
 };
 
 #[cfg(windows)]
